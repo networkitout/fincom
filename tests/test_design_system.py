@@ -14,7 +14,7 @@ SCRIPTS = {path.name: path.read_text() for path in sorted(STATIC.glob('*.js'))}
 PAGE = (STATIC / 'index.html').read_text()
 
 # Colors written straight into rules from before the design system. Lower this when you replace some. Never raise it.
-OLD_LITERAL_COLORS = 98
+OLD_LITERAL_COLORS = 97
 
 
 def token_blocks():

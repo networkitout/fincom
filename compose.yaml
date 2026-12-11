@@ -5,6 +5,7 @@ services:
       - "127.0.0.1:${FINCOM_PORT:-8080}:8080"
     environment:
       FINCOM_TIMEZONE: "${FINCOM_TIMEZONE:-America/New_York}"
+      FINCOM_HTTPS: "${FINCOM_HTTPS:-}"
     volumes:
       - fincom-data:/data
     restart: unless-stopped

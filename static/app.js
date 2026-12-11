@@ -30,6 +30,7 @@ const icons = {
   check: '<path d="m5 12 4 4L20 5"/>',
   target: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r=".8"/>',
   history: '<path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.6M4 4v4.6h4.6M12 8v4.5l3 1.8"/>',
+  signout: '<path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5m5-12 4 4-4 4m4-4H9"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
 };
 
@@ -666,6 +667,7 @@ function settingsPage() {
         </section>
       </div>
     </div>
+    ${securityPanel()}
     ${historyPanel()}`;
 }
 
@@ -735,6 +737,7 @@ function draw() {
 
 async function readJson(response) {
   const data = await response.json();
+  if (response.status === 401) showSignIn(data.setup);
   if (!response.ok) throw new Error(data.error || 'FinCom could not complete the request.');
   return data;
 }
@@ -746,6 +749,7 @@ async function load() {
   if (page === 'settings') {
     query.set('bill_reviews', '1');
     query.set('history', '1');
+    query.set('security', '1');
   }
   if (page === 'payoff') {
     query.set('payoff', '1');
@@ -760,6 +764,7 @@ async function load() {
     const data = await readJson(await fetch('/api/view?' + query));
     if (running !== requestNumber) return;
     view = data;
+    showSignedIn();
     draw();
   } catch (error) {
     if (running !== requestNumber) return;
@@ -1356,6 +1361,10 @@ async function submit(event) {
   if (!submitted) return;
   event.preventDefault();
   const {form: action, id, debtId, paymentId} = submitted.dataset;
+  if (action in signInForms) {
+    submitSignIn(submitted);
+    return;
+  }
   const submitButton = submitted.querySelector('button[type=submit]');
   const error = submitted.querySelector('.error');
   error.textContent = '';

@@ -10,6 +10,7 @@ The code is the source of truth for how things work, and this file is the source
 | Working tables: columns, amount boxes, editing, stamps, keyboard | `static/tables.js` |
 | Pages built on them | `static/billpay.js`, `static/directory.js`, `static/debts.js` |
 | Headings, panels, buttons, badges, dialogs, messages | `static/app.js` |
+| Signing in | `static/signin.js` |
 | Rules a test can check | `tests/test_design_system.py` |
 
 Words used here: **must** rules have no exceptions. **Should** rules can be broken for a reason worth writing down.
@@ -140,6 +141,14 @@ Dashed means FinCom assumed it. Only a stamp the person just caused animates.
 - The server must check every value. Add the field to `QUICK_FIELDS` in `fincom/data.py` so an edit in place gets the same checks as its dialog.
 - Escape everything people typed with `h()` before it goes into HTML.
 - Inline `style` attributes and event handlers are blocked by the security policy and fail silently. Use a class, or set the style through the DOM.
+
+## Signing in
+
+- The server answers 401 to anyone who isn't signed in, and `readJson()` then shows the sign-in page. New requests must use `readJson()`.
+- Every new address under `/api` is private unless it's added above the sign-in check in `fincom/__main__.py`. Keep it that way.
+- The sign-in page is one panel with no navigation. It says nothing about the workspace, not even whether there's data in it.
+- Don't write account names, amounts, or passwords into addresses, the browser's storage, or the server log.
+- Wrapping a command people type in `<pre class="command">` lets one click select all of it.
 
 ## Writing
 

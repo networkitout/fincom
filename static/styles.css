@@ -63,7 +63,7 @@ svg.icon { width: 19px; height: 19px; flex: 0 0 auto; vertical-align: middle; }
   margin-top: auto; border-top: 1px solid #363f5d; padding: 17px 8px 0; color: #cbd2e5;
   font-size: 12px; display: flex; align-items: center; gap: 9px;
 }
-.local-dot { width: 7px; height: 7px; border-radius: 100%; background: #7bceb7; }
+.sidebar-foot .button, .sidebar-foot .button:hover { color: inherit; min-height: 0; padding: 0; }
 .workspace { margin-left: 225px; min-height: 100vh; }
 .topbar {
   display: flex; justify-content: space-between; align-items: center; min-height: 65px;
@@ -684,4 +684,17 @@ dialog .callout { margin-bottom: 0; }
   .amount-input input:not([type=checkbox]) { min-height: var(--control-touch); font-size: 16px; }
   .amount-button { min-height: var(--control-touch); padding-inline: 16px; }
   .status-bar { position: static; padding-inline: 16px; }
+}
+
+/* Sign-in: one panel in the middle of an otherwise empty page */
+.signed-out .sidebar, .signed-out .topbar { display: none; }
+.signed-out .workspace { display: grid; align-items: center; margin-left: 0; }
+.signed-out main { width: 100%; max-width: 460px; padding-block: var(--space-5); }
+.sign-in-head { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-5) var(--space-5) var(--space-4); }
+@media (max-width: 540px) { .sign-in-head { padding-inline: 13px; } }
+.sign-in-head h1 { font-size: var(--text-xl); }
+.sign-in .dialog-actions .button { flex: 1; min-height: var(--control-touch); }
+.command {
+  margin: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md);
+  background: var(--inset); font-size: var(--text-sm); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all;
 }

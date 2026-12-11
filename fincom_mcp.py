@@ -21,6 +21,9 @@ def read_export(port, names):
         with closing(HTTPConnection('127.0.0.1', port, timeout=10)) as connection:
             connection.request('GET', path)
             response = connection.getresponse()
+            if response.status == 401:
+                raise ValueError('FinCom now needs a password, and this connector cannot sign in. '
+                                 'Download a strategy export from Insights instead.')
             if response.status != 200:
                 raise ValueError('FinCom could not provide its strategy export.')
             data = json.load(response)

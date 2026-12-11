@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
+from .auth import COOKIE, SESSION_SECONDS, Auth, Locked, NotReady, WrongPassword, auth_path, set_from_terminal
 from .backup import MAX_BACKUP, make_backup, read_backup
 from .data import Conflict, Store, mutate, subject
 from .planning import dashboard, future_income_plan, payoff_plan, projected_load, review_backlog, strategy_export
@@ -17,6 +18,7 @@ from .workbook import MAX_UPLOAD, read_workbook
 STATIC = Path(__file__).resolve().parent.parent / 'static'
 FILES = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'), '/theme.js': ('theme.js', 'text/javascript'),
          '/tables.js': ('tables.js', 'text/javascript'), '/billpay.js': ('billpay.js', 'text/javascript'),
+         '/signin.js': ('signin.js', 'text/javascript'),
          '/directory.js': ('directory.js', 'text/javascript'), '/debts.js': ('debts.js', 'text/javascript'),
          '/styles.css': ('styles.css', 'text/css'), '/favicon.svg': ('favicon.svg', 'image/svg+xml')}
 
@@ -26,7 +28,7 @@ class Handler(BaseHTTPRequestHandler):
         # Keep finance activity and query parameters out of the server log.
         pass
 
-    def reply(self, status, body, content_type='application/json', disposition=None):
+    def reply(self, status, body, content_type='application/json', disposition=None, cookie=None):
         self.send_response(status)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(body)))
@@ -39,12 +41,36 @@ class Handler(BaseHTTPRequestHandler):
                          "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
         if disposition:
             self.send_header('Content-Disposition', disposition)
+        if cookie is not None:
+            self.send_header('Set-Cookie', self.session_cookie(cookie))
         self.end_headers()
         self.wfile.write(body)
 
-    def send_json(self, status, content, disposition=None):
+    def send_json(self, status, content, disposition=None, cookie=None):
         self.reply(status, json.dumps(content, ensure_ascii=False, allow_nan=False).encode('utf-8'),
-                   'application/json; charset=utf-8', disposition)
+                   'application/json; charset=utf-8', disposition, cookie)
+
+    def session_cookie(self, token):
+        # Cookies reach every port on a machine. The path keeps this one away from most other apps on the same server.
+        return (f'{COOKIE}={token}; Path=/api; Max-Age={SESSION_SECONDS if token else 0}; HttpOnly; SameSite=Strict'
+                + ('; Secure' if self.server.auth.https else ''))
+
+    def session_token(self):
+        # The standard cookie parser gives up at the first malformed cookie, which another app may have set.
+        for header in self.headers.get_all('Cookie', []):
+            for part in header.split(';'):
+                key, _, value = part.strip().partition('=')
+                if key == COOKIE and value:
+                    return value
+        return None
+
+    def signed_in(self):
+        return self.server.auth.session(self.session_token())
+
+    def ask_to_sign_in(self):
+        setup = not self.server.auth.ready()
+        self.send_json(401, {'error': 'Set a FinCom password to continue.' if setup else 'Sign in to FinCom to continue.',
+                             'setup': setup})
 
     def host_allowed(self):
         try:
@@ -83,6 +109,10 @@ class Handler(BaseHTTPRequestHandler):
             self.server.store.read()
             self.send_json(200, {'status': 'ok'})
             return
+        # Everything from here down is private.
+        if not self.signed_in():
+            self.ask_to_sign_in()
+            return
         if url.path in {'/api/backup', '/api/backup/recovery'}:
             self.download_backup(url.path)
             return
@@ -108,6 +138,8 @@ class Handler(BaseHTTPRequestHandler):
                 response['bill_reviews_aged'] = {'count': backlog['aged'], 'window_days': backlog['window_days']}
             if query.get('history') == ['1']:
                 response['history'] = self.server.store.history()
+            if query.get('security') == ['1']:
+                response['security'] = self.server.auth.overview(self.session_token())
             if query.get('payoff') == ['1']:
                 extra = query.get('payoff_extra', [''])[0]
                 extra = int(extra) if extra else None
@@ -153,6 +185,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(403, {'error': 'Open FinCom directly before saving changes.'})
             return
         path = urlsplit(self.path).path
+        if path != '/api/sign-in' and not self.signed_in():
+            self.ask_to_sign_in()
+            return
+        if path in {'/api/sign-in', '/api/sign-out', '/api/sign-out-others', '/api/password'}:
+            self.handle_sign_in(path)
+            return
         if path not in {'/api/import', '/api/mutate', '/api/backup/preview', '/api/backup/restore'}:
             self.send_json(404, {'error': 'That FinCom action is unavailable.'})
             return
@@ -191,6 +229,39 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as error:
             self.send_json(400, {'error': str(error)})
 
+    def handle_sign_in(self, path):
+        auth, token = self.server.auth, self.session_token()
+        device, address = self.headers.get('User-Agent', ''), self.client_address[0]
+        try:
+            if path == '/api/sign-in':
+                password, = self.read_passwords('password')
+                self.send_json(200, {}, cookie=auth.sign_in(password, device, address, replacing=token))
+            elif path == '/api/password':
+                current, new = self.read_passwords('current', 'new')
+                self.send_json(200, {}, cookie=auth.change_password(current, new, device, address))
+            elif path == '/api/sign-out':
+                auth.sign_out(token, device, address)
+                self.send_json(200, {}, cookie='')
+            else:
+                self.send_json(200, {'count': auth.sign_out_others(token, device, address)})
+        except NotReady:
+            self.ask_to_sign_in()
+        except WrongPassword:
+            self.send_json(403, {'error': 'That password isn’t right. Try again.'})
+        except Locked:
+            self.send_json(429, {'error': 'There were too many wrong passwords. Wait 15 minutes, then try again.'})
+        except (json.JSONDecodeError, UnicodeError):
+            self.send_json(400, {'error': 'Send a valid FinCom request.'})
+        except ValueError as error:
+            self.send_json(400, {'error': str(error)})
+
+    def read_passwords(self, *names):
+        request = json.loads(self.read_payload(4 * 1024))
+        values = [request.get(name) for name in names] if isinstance(request, dict) else [None]
+        if not all(isinstance(value, str) for value in values):
+            raise ValueError('Send a valid FinCom request.')
+        return values
+
     def reverted(self, payload):
         target = payload.get('to') if isinstance(payload, dict) else None
         found = self.server.store.version(target) if type(target) is int else None
@@ -219,8 +290,13 @@ def main():
     parser.add_argument('--port', type=int, default=int(os.getenv('FINCOM_PORT', '8080')))
     parser.add_argument('--database', type=Path, default=Path(os.getenv('FINCOM_DB', 'data/fincom.sqlite3')))
     parser.add_argument('--import-workbook', type=Path, help='Import into a new database before serving.')
+    parser.add_argument('--set-password', action='store_true',
+                        help='Set or reset the sign-in password, then exit. Signs out every device.')
     args = parser.parse_args()
     os.umask(0o077)
+    auth = Auth(auth_path(args.database), https=os.getenv('FINCOM_HTTPS', '').strip().lower() in {'1', 'true', 'yes', 'on'})
+    if args.set_password:
+        sys.exit(set_from_terminal(auth))
     zone = ZoneInfo(os.getenv('FINCOM_TIMEZONE', 'America/New_York'))
     today = datetime.now(zone).date()
     backup_dir = Path(os.getenv('FINCOM_BACKUP_DIR') or args.database.parent / 'backups')
@@ -237,11 +313,14 @@ def main():
             parser.exit(1, f'{error}\n')
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:
         server.store = store
+        server.auth = auth
         server.zone = zone
         server.allowed_hosts = {value.strip().lower() for value in os.getenv(
             'FINCOM_ALLOWED_HOSTS', '127.0.0.1,localhost,[::1]').split(',') if value.strip()}
         server.allowed_hosts = {value.strip('[]') for value in server.allowed_hosts}
         print(f'FinCom is listening on port {server.server_port}.', flush=True)
+        if not auth.ready():
+            print('Set a password to use FinCom: python -m fincom --set-password', flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

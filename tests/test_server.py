@@ -8,6 +8,7 @@ from unittest import TestCase
 from zoneinfo import ZoneInfo
 
 from fincom.__main__ import Handler
+from fincom.auth import Auth
 from fincom.data import Store, empty
 from datetime import date
 
@@ -22,6 +23,9 @@ class ServerTest(TestCase):
         self.server.store = Store(Path(self.temp.name) / 'fincom.sqlite3', TODAY, backup_dir=Path(self.temp.name) / 'b')
         self.server.zone = ZoneInfo('America/New_York')
         self.server.allowed_hosts = {'127.0.0.1', 'localhost', '::1'}
+        self.server.auth = Auth(Path(self.temp.name) / 'auth.sqlite3')
+        self.server.auth.set_password('Sample-password-1')
+        self.cookie = 'fincom_session=' + self.server.auth.sign_in('Sample-password-1')
         seeded = empty(TODAY)
         seeded['settings'].update(anchor='2026-12-11', income=180000, extra=10000)
         self.server.store.write(0, seeded, action='import')
@@ -34,7 +38,7 @@ class ServerTest(TestCase):
 
     def request(self, method, path, body=None, headers=None):
         connection = HTTPConnection('127.0.0.1', self.server.server_port, timeout=5)
-        connection.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers or {})
+        connection.request(method, path, body=json.dumps(body) if body is not None else None, headers={'Cookie': self.cookie, **(headers or {})})
         response = connection.getresponse()
         data = json.loads(response.read() or b'null')
         connection.close()

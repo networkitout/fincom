@@ -8,9 +8,27 @@ FinCom is a local Financial Command Center for planning bills by payday, trackin
 docker compose up -d --build --wait
 ```
 
-Open [http://localhost:8080](http://localhost:8080). On a fresh database, choose **Import workbook** and select the supplied Excel file. The importer expects the workbook’s original tabs and headings and preserves its dated payment plans and balance history. It also carries over unpaid and unverified items for review. Import is available before the first saved change.
+Set a password, then open [http://localhost:8080](http://localhost:8080) and sign in:
 
-Compose publishes the web app on the host loopback interface and stores the SQLite database in the `fincom-data` named volume. FinCom is single-user and uses local access without a login. The app reads and writes your data locally. Strategy downloads go to your browser. The original workbook and local databases are excluded from the Docker build context.
+```sh
+docker compose exec fincom python -m fincom --set-password
+```
+
+On a fresh database, choose **Import workbook** and select the supplied Excel file. The importer expects the workbook’s original tabs and headings and preserves its dated payment plans and balance history. It also carries over unpaid and unverified items for review. Import is available before the first saved change.
+
+Compose publishes the web app on the host loopback interface and stores the SQLite database in the `fincom-data` named volume. FinCom is single-user, with one password. The app reads and writes your data locally. Strategy downloads go to your browser. The original workbook and local databases are excluded from the Docker build context.
+
+### Signing in
+
+Use at least 12 characters, with three of these: lowercase letters, uppercase letters, numbers, and symbols. Each device stays signed in for 7 days. Ten wrong passwords pause sign-in for 15 minutes, and devices already signed in keep working. **Settings → Sign-in** changes the password, signs out this device or all the others, and lists recent sign-ins and wrong passwords. Addresses in that list are the ones FinCom sees, which in Docker can be Docker's own.
+
+**Forgot your password?** Run the command above again. It replaces the password, ends a pause, and signs out every device.
+
+FinCom keeps a scrambled copy of the password in its own file beside the database, such as `fincom.auth.sqlite3`. Backups don't include it, so a restore never changes how you sign in, and moving to a new computer means setting a password there.
+
+FinCom uses plain HTTP, which doesn't hide your password or finances from someone able to capture traffic on your network. If you put FinCom behind an HTTPS proxy that passes along the original host name, set `FINCOM_HTTPS=on` so browsers only send the sign-in cookie over HTTPS. Leave it unset otherwise, because most browsers won't sign in without HTTPS when it's on.
+
+### Other settings
 
 Set `FINCOM_PORT` to use a different host port and `FINCOM_TIMEZONE` to use a different local timezone. The defaults are 8080 and `America/New_York`.
 
@@ -65,6 +83,7 @@ docker compose cp fincom:/tmp/fincom-backup.sqlite3 ./fincom-backup.sqlite3
 Python 3.11 or later with system timezone data is sufficient.
 
 ```sh
+python3 -m fincom --set-password
 python3 -m fincom
 python3 -m unittest discover -s tests
 ```
@@ -72,6 +91,8 @@ python3 -m unittest discover -s tests
 To seed a new native database at startup, pass `--import-workbook '/path/to/workbook.xlsx'`. Native development defaults to `data/fincom.sqlite3`, with daily backups in `data/backups`.
 
 ## Connect FinCom to ChatGPT
+
+**This connection doesn't work now that FinCom needs a password.** The MCP server has no way to sign in yet. Until it does, download a strategy export from Insights and attach it to a chat.
 
 The optional MCP server reads the running planner’s strategy export on demand. ChatGPT can search the nine-paycheck outlook, fetch one pay period with its bill details, review active debt balances and APRs, or read the Future Income projection and balance target. Every result carries its source date and units. Planned payments and manually logged payments are FinCom records. Use connected bank data to confirm posting.
 
