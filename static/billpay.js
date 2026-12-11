@@ -6,12 +6,12 @@ const columnsKey = 'fincom-bill-columns';
 // Weights are relative widths. Locked columns stay visible because bill pay needs them.
 const billColumns = {
   bill: {title: 'Bill', weight: 21, least: 120, locked: true},
-  due: {title: 'Due', weight: 11, least: 62},
+  due: {title: 'Due', weight: 10, least: 62},
   plan: {title: 'Pay on', weight: 11, least: 62, hidden: true},
   minimum: {title: 'Minimum', weight: 11, least: 72, numeric: true},
   budget: {title: 'Budgeted', weight: 11, least: 72, numeric: true},
-  pay: {title: 'Amount paid', weight: 28, least: 150, locked: true},
-  status: {title: 'Status', weight: 12, least: 70},
+  pay: {title: 'Amount paid', weight: 31, least: 150, locked: true},
+  status: {title: 'Status', weight: 10, least: 70},
   details: {title: 'Details', weight: 12, least: 84},
 };
 const payDrafts = new Map();
@@ -251,7 +251,7 @@ function payCell(row) {
       <b>${word}</b>${when ? `<small>${dateLabel(when)}</small>` : ''}</span>
       <div><strong class="money">${money(row.paid + row.assumed)}</strong>
         ${row.expense_closed ? `<button type="button" class="button link small" data-command="close-expense" data-id="${h(row.id)}"
-          aria-label="${h(`Reopen ${row.name}`)}"${pending}>Reopen</button>` : undo}</div></div>`;
+          aria-label="${h(`Reopen ${row.name}`)}"${pending}>Reopen</button>` : undo}</div></div>${budgetOffer(row)}`;
   }
   const value = payDrafts.get(row.id) ?? (row.expense || !row.remaining ? '' : centsText(row.remaining));
   return `<form class="pay-form" data-pay="${h(row.id)}">
@@ -264,6 +264,17 @@ function payCell(row) {
     ${row.paid || row.expense ? `<div class="pay-note">${row.paid ? `<span>${money(row.paid)} ${row.expense ? 'spent' : 'paid'} so far</span>${undo}` : ''}
       ${row.expense ? `<button type="button" class="button link small" data-command="close-expense" data-id="${h(row.id)}"
         aria-label="${h(`Done spending on ${row.name}`)}" title="Release the unspent budget"${pending}>Done spending</button>` : ''}</div>` : ''}`;
+}
+
+// After paying a different amount than planned, offer to budget that amount from now on.
+function budgetOffer(row) {
+  if (!row.budget_offer) return '';
+  const {amount, current} = row.budget_offer;
+  const keep = current == null ? 'Not now' : `Keep ${money(current)}`;
+  const choice = (operation, label, style) => `<button type="button" class="button small ${style}" data-command="budget-offer"
+    data-id="${h(row.id)}" data-operation="${operation}" data-key="${h(`budget:${operation}:${row.id}`)}"
+    aria-label="${h(`${label} for ${row.name}`)}"${quickPending.has(row.id) ? ' disabled' : ''}>${label}</button>`;
+  return `<div class="budget-offer">${choice('update', `Use ${money(amount)} from now on`, '')}${choice('keep', keep, 'link')}</div>`;
 }
 
 // Redraws happen after every save, so keep the cursor where it was and never replace a button that is being clicked.
@@ -397,6 +408,16 @@ function billPayCommand(control) {
       saveBillLayout();
       draw();
       return true;
+    case 'budget-offer': {
+      const row = getItem(id);
+      if (!row?.budget_offer) return true;
+      const {amount, current} = row.budget_offer;
+      const {operation} = control.dataset;
+      queueRowAction(control, 'budget-offer', {id, operation, amount}, operation === 'update' ?
+        `${row.name} is budgeted at ${money(amount)} from now on.` :
+        current == null ? `${row.name} still has no budget.` : `${row.name} stays budgeted at ${money(current)}.`);
+      return true;
+    }
     case 'close-expense': {
       const row = getItem(id);
       if (!row) return true;

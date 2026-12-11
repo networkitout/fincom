@@ -190,6 +190,24 @@ def decorate(row, today):
             'can_verify': can_verify}
 
 
+OFFER_DAYS = 14
+
+
+def budget_offer(state, row, today):
+    """The amount to budget from now on, when a recurring item was just paid a different amount than planned."""
+    bill = next((bill for bill in state['bills'] if bill['id'] == row['bill_id'] and bill['active']), None)
+    if not bill or not row['payments'] or not row['settled'] or row['duplicate'] or row.get('plan_removed'):
+        return None
+    last = row['payments'][-1]
+    if last.get('keep_budget') or last['date'] < (today - timedelta(days=OFFER_DAYS)).isoformat():
+        return None
+    current = estimate(bill)
+    amount = max(row['paid'], bill['minimum'] or 0)
+    if row['paid'] == max(row['planned'] or 0, row['minimum'] or 0) or amount == current:
+        return None
+    return {'amount': amount, 'current': current}
+
+
 def period(state, index, rows, today):
     settings = state['settings']
     start = payday(settings, index)
@@ -261,6 +279,8 @@ def dashboard(state, today, index=None):
     range_end = max(payday(settings, last), today + timedelta(days=1))
     rows = schedule(state, range_start, range_end)
     periods = [period(state, n, rows, today) for n in range(first, last)]
+    for item in periods[1]['items']:
+        item['budget_offer'] = budget_offer(state, item, today)
     overdue = []
     for row in rows:
         if row['scope'] == 'paycheck' and row['due_on'] and (

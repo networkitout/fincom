@@ -6,7 +6,8 @@ from datetime import date, datetime, timedelta
 from json import dumps, loads
 from uuid import uuid4
 
-from .planning import decorate, payday, period_index, schedule, scheduled_date
+from .planning import (budget_offer, decorate, payday, period_index, saved_payment_rows, schedule,
+                       scheduled_date)
 
 
 SCOPES = ('paycheck', 'external', 'payroll')
@@ -563,6 +564,30 @@ def quick_item(state, payload, today):
     drop_unused_quick_item(state, item)
 
 
+def answer_budget_offer(state, payload, today):
+    operation = choice(payload.get('operation'), ('update', 'keep'), 'budget choice')
+    item = find(state['items'], payload.get('id'))
+    bills = {bill['id']: bill for bill in state['bills']}
+    rows = {row['id']: row for row in saved_payment_rows(state, bills)}
+    offer = budget_offer(state, decorate(rows[item['id']], today), today)
+    if not offer or (operation == 'update' and payload.get('amount') != offer['amount']):
+        raise ValueError('This budget changed. Reload to see the latest amount.')
+    if operation == 'keep':
+        item['payments'][-1]['keep_budget'] = True
+        return
+    bill = bills[item['bill_id']]
+    expense = bool(bill.get('expense'))
+    frequency = 'biweekly' if bill.get('every_two_weeks_from') else 'quarterly' if bill.get('quarterly_from') else 'monthly'
+    save_bill(state, {**bill, 'typical': offer['amount'], 'frequency': frequency}, today, expense=expense)
+    # Upcoming plans saved for this bill carry their own amounts, so move the unpaid ones along with it.
+    after = max(scheduled_date(item), today.isoformat())
+    for other in state['items']:
+        if (other['bill_id'] == bill['id'] and other is not item and scheduled_date(other) > after
+                and not other['payments'] and not other.get('plan_removed') and not other.get('expense_closed')
+                and not rows.get(other['id'], {}).get('duplicate')):
+            other['planned'] = max(offer['amount'], other['minimum'] or 0)
+
+
 def drop_unused_quick_item(state, item):
     if item.get('quick_snapshot') and not item.get('plan_removed') and item['bill_id'] and not item['payments'] and not item.get('verified_on'):
         state['items'].remove(item)
@@ -666,6 +691,7 @@ def mutate(state, action, payload, today):
         case 'restore-plan': restore_plan(state, payload.get('id'))
         case 'payment': log_payment(state, payload, today)
         case 'quick-item': quick_item(state, payload, today)
+        case 'budget-offer': answer_budget_offer(state, payload, today)
         case 'undo-payment':
             item = get_item(state, payload.get('id'))
             event = find(item['payments'], payload.get('payment_id'))

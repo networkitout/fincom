@@ -1451,6 +1451,7 @@ const messages = {
   restore: 'Workspace restored. Your prior data is available as a pre-restore backup.',
   revert: 'Workspace reverted.',
   'quick-item': 'Payment row updated.',
+  'budget-offer': 'Budget choice saved.',
   'promo-alert': 'Promo alert changed.',
   'restore-plan': 'Payment plan restored.',
 };

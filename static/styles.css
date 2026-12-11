@@ -589,6 +589,7 @@ dialog .callout { margin-bottom: 0; }
 .bill-table th { position: relative; padding-right: 11px; overflow: hidden; text-overflow: ellipsis; }
 .bill-table td { overflow-wrap: anywhere; }
 .bill-table .account-cell { min-width: 0; }
+.bill-table .badge { white-space: normal; }
 .bill-table .col-pay { padding-block: 8px; }
 .sort-button { padding: 0; border: 0; background: none; font-weight: inherit; white-space: nowrap; }
 .sort-button:hover { color: var(--accent-dark); text-decoration: underline; }
@@ -617,6 +618,10 @@ dialog .callout { margin-bottom: 0; }
 .bill-table tr.is-partial td:first-child { box-shadow: inset 4px 0 var(--amber); }
 .paid-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
 .paid-cell > div { display: grid; justify-items: start; }
+.budget-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 5px; }
+.budget-offer .button { min-height: 27px; padding-inline: 7px; font-size: 11px; }
+.budget-offer .button.link { padding-inline: 2px; color: var(--muted); }
+.budget-offer .button:not(.link) { color: var(--accent-dark); border-color: var(--accent); background: var(--surface); }
 .stamp {
   display: inline-grid; justify-items: center; padding: 3px 12px 4px; margin: 2px 0 2px 4px; transform: rotate(-7deg);
   border: 3px double var(--stamp); border-radius: 6px; color: var(--stamp); text-transform: uppercase; line-height: 1.05;
