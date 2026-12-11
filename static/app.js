@@ -216,7 +216,7 @@ function overview() {
         <p>${debt.known} with balances${debt.unknown ? ` · ${debt.unknown} need a statement balance` : ''}</p>
         <a class="button link" href="#debt">View debt tracker ${icon('arrow')}</a>
       </section>
-      <section class="panel bill-panel">
+      <section class="panel table-panel">
         ${panelHead(counts.expenses ? 'Bills and expenses' : 'Bills', 'Type what you paid and press Enter. Click a date or amount to change it.',
           `<div class="actions">${[['all', 'All'], ['todo', 'To pay'], ['paid', 'Completed'],
              ...(counts.expenses ? [['expenses', 'Expenses']] : []), ['other', 'Other funding']]
@@ -225,7 +225,7 @@ function overview() {
         ${payBar(ownItems)}
         ${counts.expenses ? `<div class="budget-line"><span>Recurring expenses</span>
           <span>${money(period.expense_budget)} planned · ${money(period.expense_spent)} spent · ${money(period.expense_remaining)} left to spend</span></div>` : ''}
-        ${billTable(chosen)}
+        ${dataTable('bills', chosen, billRow)}
       </section>
       <aside class="side-stack" aria-label="Paycheck outlook">
         ${cashChart()}
@@ -260,113 +260,6 @@ function completeReviewButton(row) {
   if (row.status === 'Done') return '';
   return button('Mark done', 'quick-review', {id: row.id, symbol: 'check', style: 'link small review-done',
     title: `Mark done: ${row.name}`, disabled: quickPending.has(row.id)});
-}
-
-function billsPage() {
-  const sorted = [...view.state.bills].sort((a, b) => a.name.localeCompare(b.name));
-  const rows = sorted.filter(row => !row.expense);
-  const expenses = sorted.filter(row => row.expense);
-  return heading('Bill directory', 'Manage bill due dates and recurring spending budgets.',
-    button('Add recurring bill', 'bill', {symbol: 'plus', style: 'primary'})) +
-    `<section class="panel">${panelHead('Recurring expenses', 'Set aside money for spending that repeats.',
-      button('Add recurring expense', 'expense', {symbol: 'plus', style: 'small'}))}
-      ${gridTable([['Expense'], ['Repeats'], ['Budget', 'numeric'], ['Funding'], ['']],
-        expenses.map(row => `<tr>
-          <td>${accountCell(row.name, row.category, row.id, 'expense')}</td>
-          <td>${row.quarterly_from || row.every_two_weeks_from ?
-            `${row.quarterly_from ? 'Quarterly' : 'Every two weeks'}<div class="meta">From
-              ${dateLabel(row.quarterly_from || row.every_two_weeks_from, true)}</div>` :
-            `Monthly on the ${ordinal(row.planned_day)}`}</td>
-          <td class="numeric money">${money(row.typical)}</td><td>${badge(row.active ? scopeNames[row.scope] : 'Archived')}</td>
-          <td>${button('Edit', 'expense', {id: row.id, style: 'small', title: `Edit ${row.name}`})}</td>
-        </tr>`).join(''), 'Add expenses such as groceries, gas, or household supplies.')}
-    </section>
-    <section class="panel section">${panelHead('Recurring bills', `${rows.filter(row => row.active).length} active`)}
-      ${gridTable([['Bill'], ['Due day'], ['Planned day'], ['Typical', 'numeric'], ['Latest minimum', 'numeric'], ['Funding'], ['']],
-        rows.map(row => `<tr>
-          <td>${accountCell(row.name, row.category, row.id, 'bill')}</td>
-          <td>${ordinal(row.due_day)}${!row.due_day ? '<div class="meta">Unconfirmed</div>' : ''}</td>
-          <td>${ordinal(row.planned_day)}</td><td class="numeric money">${money(row.typical)}</td>
-          <td class="numeric money">${money(row.minimum)}</td>
-          <td>${badge(row.active ? scopeNames[row.scope] : 'Archived')}</td>
-          <td>${button('Edit', 'bill', {id: row.id, style: 'small', title: `Edit ${row.name}`})}</td>
-        </tr>`).join(''), 'Add a recurring bill or import your workbook.')}
-    </section>`;
-}
-
-function promoState(promo) {
-  if (promo.status === 'closed') return ['Closed', ''];
-  if (promo.expires && promo.expires < view.today) return ['Date passed', 'red'];
-  if (promo.expires === view.today) return ['Expires today', 'red'];
-  if (promo.status === 'unverified') return ['Verify terms', 'amber'];
-  if (!promo.expires) return ['Expiry needed', 'amber'];
-  if (promo.expires <= dateShift(view.today, 90)) return ['Due within 90 days', 'amber'];
-  return ['Confirmed', 'green'];
-}
-
-function promoPanel(alerts) {
-  const offers = view.state.debts.flatMap(debt =>
-    debt.promos.map(promo => ({...promo, debt: debt.name, debt_id: debt.id})));
-  const dismissed = offers.filter(promo => promo.alert_dismissed && promo.status !== 'closed');
-  const visible = {alerts, dismissed, all: offers}[promoFilter];
-  const alertIds = new Set(alerts.map(promo => promo.id));
-  const emptyMessage = {alerts: 'No promotional offers need review.',
-    dismissed: 'No promo alerts dismissed.', all: 'Add a promotional offer from its debt account.'};
-  return `<section class="panel section promo-panel">
-    ${panelHead('Promo dates to review', 'Review unverified offers, past dates, and offers ending within 90 days.')}
-    <div class="controls">${[['alerts', `Alerts ${alerts.length}`], ['dismissed', `Dismissed ${dismissed.length}`], ['all', 'All offers']]
-      .map(([key, label]) => filterButton(label, 'promo-filter', key, promoFilter)).join('')}</div>
-    ${gridTable([['Debt'], ['Offer'], ['Promo APR'], ['Expires'], ['Remaining', 'numeric'], ['Status']],
-      visible.map(row => promoRow(row, alertIds.has(row.id))).join(''), emptyMessage[promoFilter])}
-  </section>`;
-}
-
-function promoRow(offer, activeAlert) {
-  const id = offer.debt_id + ',' + offer.id;
-  const restoring = offer.alert_dismissed && offer.status !== 'closed';
-  const label = restoring ? 'Restore alert' : 'Dismiss alert';
-  const alertButton = restoring || activeAlert ? button(label, restoring ? 'promo-alert-restore' : 'promo-alert-dismiss', {
-    id, style: 'link small', title: `${label} for ${offer.label}`, disabled: quickPending.has(offer.id),
-  }) : '';
-  return `<tr>
-    <td><button type="button" class="click-name account-name" data-command="debt" data-id="${h(offer.debt_id)}">${h(offer.debt)}</button></td>
-    <td><button type="button" class="click-name account-name" data-command="promo" data-id="${h(id)}">${h(offer.label)}</button>
-      <div class="actions promo-actions">${button('Edit offer', 'promo', {
-        id, style: 'small', title: `Edit ${offer.label} for ${offer.debt}`,
-      })}${alertButton}</div></td>
-    <td>${apr(offer.apr)}</td><td class="date-cell">${dateLabel(offer.expires, true)}</td>
-    <td class="numeric money">${money(offer.remaining)}</td>
-    <td>${badge(...promoState(offer))}${restoring ? '<div class="meta">Alert dismissed</div>' : ''}</td>
-  </tr>`;
-}
-
-function debtPage() {
-  const debt = view.dashboard.debt;
-  const rows = view.state.debts.filter(row => debtFilter === 'all' ||
-    (row.active && (debtFilter !== 'cards' || row.kind === 'revolving')));
-  rows.sort((a, b) => (latest(b).amount ?? -Infinity) - (latest(a).amount ?? -Infinity) || a.name.localeCompare(b.name));
-  return heading('Debt tracker', 'Track statement balances, minimums, and promotional offers.',
-    button('Add debt', 'debt', {symbol: 'plus', style: 'primary'})) +
-    `<div class="panel mini-metrics">
-      <div><span>Tracked revolving card debt</span><strong class="money">${debt.known ? money(debt.revolving) : '—'}</strong></div>
-      <div><span>Cards with known balances</span><strong>${debt.known} of ${debt.known + debt.unknown}</strong></div>
-      <div><span>Balance reduction across comparable cards</span><strong>${debt.comparable ? money(debt.change) : '—'}</strong></div>
-    </div>
-    <section class="panel section">${panelHead('Accounts', 'APR estimates stay flagged until you confirm them against a statement.')}
-      <div class="controls">
-        ${[['active', 'Active'], ['cards', 'Credit cards'], ['all', 'All accounts']]
-          .map(([key, label]) => filterButton(label, 'debt-filter', key, debtFilter)).join('')}
-      </div>
-      ${gridTable([['Debt'], ['Balance', 'numeric'], ['As of'], ['Minimum', 'numeric'], ['Standard APR', 'numeric'], ['Promos'], ['']],
-        rows.map(row => `<tr>
-          <td>${accountCell(row.name, row.active ? kindNames[row.kind] : 'Archived', row.id, 'debt')}</td>
-          <td class="numeric money">${balanceLabel(latest(row).amount)}</td><td class="date-cell">${dateLabel(latest(row).date, true)}</td>
-          <td class="numeric money">${money(row.bill_id ? getBill(row.bill_id)?.minimum : row.minimum)}${!row.bill_id && row.regular != null ? `<div class="meta">${money(row.regular)} regular</div>` : ''}</td>
-          <td class="numeric">${apr(row.apr)}${row.apr != null && !row.apr_verified ? '<div class="meta">Verify</div>' : ''}</td>
-          <td>${row.promos.filter(promo => promo.status !== 'closed').length || '—'}</td>
-          <td>${button('Edit', 'debt', {id: row.id, style: 'small', title: `Edit ${row.name}`})}</td>
-        </tr>`).join(''), 'No debts match this view.')}
-    </section>${promoPanel(debt.promos)}`;
 }
 
 function incomeRangeLabel(range) {
@@ -666,12 +559,10 @@ function billReviewPanel() {
   const removed = view.state.items.filter(item => item.removed_on);
   const checks = view.bill_reviews.filter(row => row.needs_review);
   const verified = view.bill_reviews.filter(row => row.verified_on && !row.needs_review);
-  const setup = view.state.bills.filter(bill => bill.active && !bill.expense && bill.scope === 'paycheck' &&
-    ((!bill.due_day && !bill.planned_day && !['Savings', 'Flex spending'].includes(bill.category)) ||
-      (bill.typical == null && bill.minimum == null)));
+  const setup = view.state.bills.filter(hasGaps);
   const content = setup.map(bill => {
-    const issue = [!bill.due_day && !bill.planned_day && 'Add a due or planned day',
-      bill.typical == null && bill.minimum == null && 'Add a payment amount'].filter(Boolean).join(' · ');
+    const gaps = billGaps(bill);
+    const issue = [gaps.day && 'Add a due or planned day', gaps.amount && 'Add a payment amount'].filter(Boolean).join(' · ');
     return `<tr><td>${h(bill.name)}</td><td>Recurring bill</td><td>${issue}</td>
       <td><div class="actions">${button('Edit bill', 'bill', {id: bill.id, style: 'small'})}
         ${button('Delete recurring bill', 'delete-recurring', {id: bill.id, style: 'link small delete-link'})}</div></td></tr>`;
@@ -833,16 +724,13 @@ function drawThemeToggle() {
 function draw() {
   if (holdDraw()) return;
   drawNav();
-  const restoreFocus = page === 'overview' ? keepFocus() : null;
+  const working = workPages.includes(page);
+  const restoreFocus = working ? keepFocus() : null;
   const renderPage = {overview, bills: billsPage, debt: debtPage, 'future-income': futureIncomePage,
     insights: insightsPage, settings: settingsPage, payoff: payoffPage}[page];
   main.innerHTML = renderPage();
   if (page === 'payoff') drawPayoffChart();
-  if (page === 'overview') {
-    sizeBillColumns();
-    restoreFocus();
-    justPaid.clear();
-  }
+  if (working) finishDraw(restoreFocus);
 }
 
 async function readJson(response) {
@@ -884,6 +772,9 @@ function route() {
   if (dialog.open) dialog.close();
   const fragment = location.hash.slice(1);
   page = views.some(([id]) => fragment === id) ? fragment : 'overview';
+  editing = null;
+  columnsOpen = null;
+  focusAfterSave = null;
   drawNav();
   main.innerHTML = '<div class="loading">Loading FinCom…</div>';
   window.scrollTo(0, 0);
@@ -1259,14 +1150,16 @@ function exportDialog() {
 }
 
 function commands(event) {
-  const filterButton = event.target.closest('[data-filter], [data-debt-filter], [data-promo-filter]');
+  const filterButton = event.target.closest('[data-filter], [data-bill-filter], [data-debt-filter], [data-promo-filter]');
   if (filterButton) {
+    if (filterButton.dataset.billFilter) billFilter = filterButton.dataset.billFilter;
     if (filterButton.dataset.filter) filter = filterButton.dataset.filter;
     if (filterButton.dataset.debtFilter) debtFilter = filterButton.dataset.debtFilter;
     if (filterButton.dataset.promoFilter) promoFilter = filterButton.dataset.promoFilter;
     draw();
     const {dataset} = filterButton;
-    const selector = dataset.filter ? `[data-filter="${dataset.filter}"]` : dataset.debtFilter ?
+    const selector = dataset.filter ? `[data-filter="${dataset.filter}"]` : dataset.billFilter ?
+      `[data-bill-filter="${dataset.billFilter}"]` : dataset.debtFilter ?
       `[data-debt-filter="${dataset.debtFilter}"]` : `[data-promo-filter="${dataset.promoFilter}"]`;
     document.querySelector(selector)?.focus();
     return;
@@ -1453,6 +1346,8 @@ const messages = {
   'quick-item': 'Payment row updated.',
   'budget-offer': 'Budget choice saved.',
   'promo-alert': 'Promo alert changed.',
+  'quick-edit': 'Details updated.',
+  balance: 'Balance saved.',
   'restore-plan': 'Payment plan restored.',
 };
 

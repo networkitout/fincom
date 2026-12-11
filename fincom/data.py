@@ -275,16 +275,16 @@ def save_bill(state, payload, today, expense=False):
     if bool(old.get('expense')) != expense and old:
         raise ValueError('Open this record from its bill or recurring expense list.')
     if expense:
-        frequency = choice(payload.get('frequency'), ('monthly', 'biweekly', 'quarterly'), 'frequency')
+        repeats = choice(payload.get('frequency'), ('monthly', 'biweekly', 'quarterly'), 'frequency')
         values.update(
             expense=True, due_day=None, minimum=None,
             typical=integer(payload.get('typical'), 'budgeted amount', minimum=1, optional=False),
             planned_day=integer(payload.get('planned_day'), 'monthly day', 1, 31, optional=False)
-            if frequency == 'monthly' else None,
+            if repeats == 'monthly' else None,
             every_two_weeks_from=day(payload.get('every_two_weeks_from'), 'first planned date', optional=False)
-            if frequency == 'biweekly' else None,
+            if repeats == 'biweekly' else None,
             quarterly_from=day(payload.get('quarterly_from'), 'first planned date', optional=False)
-            if frequency == 'quarterly' else None,
+            if repeats == 'quarterly' else None,
         )
     schedule_fields = ('scope', 'due_day', 'planned_day', 'minimum', 'typical', 'active',
                        'every_two_weeks_from', 'quarterly_from')
@@ -310,6 +310,10 @@ def save_bill(state, payload, today, expense=False):
     for debt in state['debts']:
         if debt['bill_id'] == values['id']:
             debt['scope'] = values['scope']
+
+
+def frequency(bill):
+    return 'biweekly' if bill.get('every_two_weeks_from') else 'quarterly' if bill.get('quarterly_from') else 'monthly'
 
 
 def delete_recurring(state, identifier, today):
@@ -413,6 +417,45 @@ def save_promotion(state, payload):
     if old.get('alert_dismissed') and all(old[key] == promotion[key] for key in alert_terms):
         promotion['alert_dismissed'] = True
     replace(debt['promos'], promotion)
+
+
+# Fields that can be changed in place on the Bill directory and Debt tracker. Dialogs handle the rest.
+QUICK_FIELDS = {
+    'bill': ('due_day', 'planned_day', 'minimum', 'typical', 'autopay', 'scope'),
+    'expense': ('planned_day', 'every_two_weeks_from', 'quarterly_from', 'typical', 'scope'),
+    'debt': ('minimum', 'apr', 'apr_verified', 'regular'),
+    'promo': ('apr', 'expires', 'remaining', 'status'),
+}
+
+
+def quick_edit(state, payload, today):
+    """Change one field of a saved record, with the same checks as its dialog."""
+    kind = choice(payload.get('kind'), tuple(QUICK_FIELDS), 'record type')
+    field = choice(payload.get('field'), QUICK_FIELDS[kind], 'field')
+    change = {field: payload.get('value')}
+    if kind == 'promo':
+        debt = find(state['debts'], payload.get('debt_id'))
+        offer = find(debt['promos'], payload.get('id'))
+        save_promotion(state, {**offer, **change, 'debt_id': debt['id']})
+    elif kind == 'debt':
+        debt = find(state['debts'], payload.get('id'))
+        minimum = find(state['bills'], debt['bill_id'])['minimum'] if debt['bill_id'] else debt.get('minimum')
+        if field == 'apr' and change['apr'] != debt['apr']:
+            change['apr_verified'] = False
+        save_debt(state, {**debt, 'minimum': minimum, **change}, today)
+    else:
+        bill = find(state['bills'], payload.get('id'))
+        repeats = frequency(bill)
+        dates = {'planned_day': 'monthly', 'every_two_weeks_from': 'biweekly', 'quarterly_from': 'quarterly'}
+        if kind == 'expense' and dates.get(field, repeats) != repeats:
+            raise ValueError('Open Details to change how often this repeats.')
+        save_bill(state, {**bill, **change, 'frequency': repeats}, today, expense=kind == 'expense')
+
+
+def save_balance(state, payload, today):
+    debt = find(state['debts'], payload.get('id'))
+    amount = integer(payload.get('amount'), 'balance', minimum=-1_000_000_000_00, optional=False)
+    debt['history'] = balance_history(debt['history'], {'balance': amount, 'balance_date': payload.get('date')}, today)
 
 
 def get_item(state, identifier, generated_status='Planned'):
@@ -588,8 +631,7 @@ def answer_budget_offer(state, payload, today):
         return
     bill = bills[item['bill_id']]
     expense = bool(bill.get('expense'))
-    frequency = 'biweekly' if bill.get('every_two_weeks_from') else 'quarterly' if bill.get('quarterly_from') else 'monthly'
-    save_bill(state, {**bill, 'typical': offer['amount'], 'frequency': frequency}, today, expense=expense)
+    save_bill(state, {**bill, 'typical': offer['amount'], 'frequency': frequency(bill)}, today, expense=expense)
     # Upcoming plans saved for this bill carry their own amounts, so move the unpaid ones along with it.
     after = max(scheduled_date(item), today.isoformat())
     for other in state['items']:
@@ -676,6 +718,8 @@ def mutate(state, action, payload, today):
         case 'expense': save_bill(state, payload, today, expense=True)
         case 'delete-recurring': delete_recurring(state, payload.get('id'), today)
         case 'debt': save_debt(state, payload, today)
+        case 'quick-edit': quick_edit(state, payload, today)
+        case 'balance': save_balance(state, payload, today)
         case 'cash-account': save_cash_account(state, payload, today)
         case 'income-source': save_income_source(state, payload)
         case 'income-dates':

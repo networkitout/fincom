@@ -1,0 +1,211 @@
+# FinCom design system
+
+Read this before changing anything people see. Overview, the Bill directory, and the Debt tracker follow it today. New pages and changes to older ones should too.
+
+The code is the source of truth for how things work, and this file is the source of truth for how they should look and behave:
+
+| What | Where |
+| --- | --- |
+| Colors, sizes, and component styles | `static/styles.css` |
+| Working tables: columns, amount boxes, editing, stamps, keyboard | `static/tables.js` |
+| Pages built on them | `static/billpay.js`, `static/directory.js`, `static/debts.js` |
+| Headings, panels, buttons, badges, dialogs, messages | `static/app.js` |
+| Rules a test can check | `tests/test_design_system.py` |
+
+Words used here: **must** rules have no exceptions. **Should** rules can be broken for a reason worth writing down.
+
+## Principles
+
+1. **Work where you are.** Changing one value must not need a dialog. Show the value, and let people click it and type.
+2. **One click or one key.** Count the steps for the most common task and remove one. Suggest the likely value so Enter accepts it.
+3. **Make done look done.** Finishing something stamps the row. People should see what's left without reading.
+4. **Undo instead of "Are you sure?"** Save right away and offer Undo. Ask first only when something is permanently lost, such as deleting a recurring bill, or looks like a typing slip.
+5. **Never hide money.** When FinCom assumes something, such as a drafted autopay or a skipped bill, say so on the row and offer a way out.
+6. **Same thing, same place.** Reuse a component before making one. A new pattern gets a section here first.
+
+## Page layout
+
+From top to bottom:
+
+1. **Page heading:** `heading(title, description, actions)`. One sentence on what the page is for. Buttons that add things go here, and one of them is primary.
+2. **Summary panel,** if totals help. Overview has its pay period card, and the Debt tracker has `.mini-metrics`.
+3. **Working panel:** `<section class="panel table-panel">`, holding in order a panel heading with filters on the right, a status bar, and a table. A page can have more than one.
+
+Wrap everything below the heading in `<div class="work-page">`. It keeps the heading compact.
+
+## Working tables
+
+A working table is a list people act on. Use one for any list whose rows have values to change. Use `gridTable()` only for lists that are read and not changed.
+
+### Columns
+
+Register each table once with `addTable(name, {storage, columns, sorts})`.
+
+- The **first** column must name the row, be locked, and have the role `name`. Build it with `accountCell()`. Clicking the name opens the row's dialog.
+- The **last** column must be a **Details** button with the role `action`.
+- A column with an amount box must be locked and have the role `amount`. One per table.
+- Money columns must set `numeric: true`.
+- Every column except Details must have a sort.
+- People can show, hide, move, and resize columns. Add `columnMenu(name)` to the status bar, and never rename a `storage` key, because that loses their layout.
+- Start with eight columns or fewer. Give the rest `hidden: true`.
+
+| Role | Holds | On a narrow screen |
+| --- | --- | --- |
+| `name` | What the row is | Card title, full width |
+| `field` (default) | A value | Labeled, two to a line |
+| `amount` | The amount box or stamp | Full width, below the values |
+| `status` | A badge | Below the amount box |
+| `action` | Details | Hidden, because the name opens the same dialog |
+
+Use the same column name for the same thing everywhere: **Due**, **Pay on**, **Minimum**, **Budgeted**, **Autopay**, **Funding**, **Balance**, **As of**, **APR**, **Status**, **Details**.
+
+### Row states
+
+| Class | Look | Use when |
+| --- | --- | --- |
+| `is-done` | Green tint, green left edge | The row's work is finished |
+| `is-partial` | Amber left edge | Work has started |
+| `is-muted` | Gray text | Skipped, closed, or archived |
+
+### Status bar
+
+`statusBar()` shows how far along the list is. The title is a count in words, such as "4 of 12 bills paid", and "All 12 bills paid" when finished. The bar turns green when it's full. Controls such as the recording date and the column menu go on its right.
+
+Progress must be something people can finish. Leave out rows that need nothing, such as skipped bills.
+
+### Filters
+
+`filterButton()` pills with a count, such as **To pay 4**. The first pill is the default. Hide a pill whose count is zero if it only matters sometimes, such as Archived.
+
+## Entering values
+
+There are three ways to enter something. Choose by how often it happens.
+
+| Use | For | Built with |
+| --- | --- | --- |
+| **Amount box** | The one number this page exists to collect | `amountForm()` |
+| **Click to edit** | Any other single value on the row | `editCell()` |
+| **Dialog** | Adding a record, notes, and rarely changed settings | `openDialog()` and `form()` |
+
+A dialog must never be the only way to change a value that's already shown in a working table.
+
+### Amount box
+
+- Always visible on unfinished rows. Fill it with the likely answer: what's left to pay, or the last balance.
+- Focusing it selects the text, so typing replaces it.
+- The button says what happens: **Mark paid**, **Save**, **Log**. It turns primary while the box has focus.
+- Enter saves and moves to the next box. Up and down arrows move between boxes. Escape restores the suggestion.
+- Zero must mean something sensible. It skips a bill, and it's a paid-off balance for a debt.
+- An amount that looks like a slip asks for a second Enter. Use `confirmLarge()`.
+- After saving, replace the box with a stamp. Keep what people typed if the save fails.
+
+### Click to edit
+
+- Looks like plain text until pointed at or focused, then gets a dashed outline.
+- Types: `money`, `rate`, `day`, `date`, and `choice`. Add a type to `entryTypes` rather than parsing in a page.
+- Enter or clicking away saves. Escape cancels. A choice or calendar opens by itself, and picking a choice saves.
+- Focus returns to the value afterward.
+- When a record needs a value to work, pass `null` to show an amber **Add**. Show "—" for a value that's just empty.
+- Finished and archived rows show plain text.
+
+### Recording date
+
+When saved values carry a date, put one `recordDateField()` in the status bar instead of a date on every row. It starts at today and never allows a future date.
+
+### Stamps
+
+`stampCell()` replaces the amount box on a finished row. It shows the word, the date, the amount, and one way back.
+
+| Style | Word | Look | Way back |
+| --- | --- | --- | --- |
+| (none) | Paid, Spent, Closed | Large, green, double outline | Undo or Reopen |
+| `saved` | Updated | Green, single outline | Change |
+| `assumed` | Autopay | Small, green, dashed outline | Details |
+| `skipped` | Skipped | Gray, single outline | Undo or Pay anyway |
+
+Dashed means FinCom assumed it. Only a stamp the person just caused animates.
+
+## Other components
+
+- **Buttons:** one `primary` per page heading. `small` inside panels. `link` for secondary actions in a row. `danger` only for permanent deletion. The label starts with a verb, and the title names the record, such as "Skip Electric", because screen readers read it alone.
+- **Badges:** `badge(text, tone)`. Green is fine, amber needs attention, red is overdue or failed, and no tone is neutral. Never rely on the color alone.
+- **Messages:** `notify()` at the bottom left, clear of the amount column. Say what was saved, and what it means if that isn't obvious: "Electric: $85.00 marked paid. That's $15.00 under budget."
+- **Callouts:** for something to decide or fix, not for tips.
+- **Empty lists:** say what goes there and how to add it, or that nothing needs doing.
+- **Icons:** from the `icons` list in `app.js`, always beside a word unless the meaning is universal, such as an arrow or close.
+
+## Saving
+
+- Row changes must go through `queueRowAction()`. It saves one change at a time, disables the control, keeps the version history, and offers Undo.
+- The server must check every value. Add the field to `QUICK_FIELDS` in `fincom/data.py` so an edit in place gets the same checks as its dialog.
+- Escape everything people typed with `h()` before it goes into HTML.
+- Inline `style` attributes and event handlers are blocked by the security policy and fail silently. Use a class, or set the style through the DOM.
+
+## Writing
+
+- Plain, short, and specific. Sentence case everywhere.
+- Name the thing and the amount: "Enter an amount, such as 85.00." and not "Invalid input."
+- Errors say how to fix the problem and don't apologize.
+- Dates read "Dec 11", or "Dec 11, 2026" when the year matters. Money always shows cents, except in charts.
+
+## Accessibility
+
+- Everything must work from the keyboard, with a visible focus ring.
+- Every control needs a name that makes sense alone. Pass one to `amountForm()` and the rest.
+- Text must have a contrast of at least 4.5 to 1 in both themes.
+- Redraws must not lose focus. Give anything focusable in a table a unique `data-key`.
+- Animation must be short and respect reduced motion.
+
+## Small screens
+
+Tables respond to their panel's width, not the screen's. Below 880px buttons drop their icons, and below 700px rows become cards. Nothing may scroll sideways. Amount boxes on cards are 42px tall for thumbs. Check every change at 1280, 1024, and 375 wide, in both themes.
+
+## Tokens
+
+New styles must use these instead of literal values. Every color has a light and a dark value.
+
+| Color | Use for |
+| --- | --- |
+| `--ink`, `--muted`, `--faint` | Main text, secondary text, and chart lines that should recede. `--faint` isn't for text |
+| `--paper`, `--surface`, `--inset`, `--raised` | Page, panels, table and input backgrounds, hover and header backgrounds |
+| `--border`, `--focus` | Lines, focus rings |
+| `--nav` | Sidebar |
+| `--accent`, `--accent-dark`, `--accent-light` | Outlines and highlights, links and accent text, accent backgrounds |
+| `--primary`, `--primary-hover`, `--on-primary` | The main button and its text |
+| `--green`, `--green-light` | Fine or finished |
+| `--amber`, `--amber-light` | Needs attention |
+| `--red`, `--red-light` | Overdue, failed, or destructive |
+| `--stamp`, `--done-row` | Finished stamps and rows |
+| `--edit-hover` | A click-to-edit value being pointed at |
+| `--track`, `--bar` | Progress bars |
+| `--series-avalanche`, `--series-snowball`, `--series-promo`, `--series-minimums` | Payoff chart lines only. Checked for color blindness |
+
+| Size | Value | Use for |
+| --- | --- | --- |
+| `--text-xs` | 11px | Second lines, labels on cards |
+| `--text-sm` | 12px | Notes, small buttons |
+| `--text-md` | 13px | Table text, body |
+| `--text-lg` | 15px | Status bar titles |
+| `--text-xl` | 17px | Panel headings |
+| `--space-1`, `--space-2`, `--space-3`, `--space-4`, `--space-5` | 4, 8, 12, 16, 20px | Gaps and padding |
+| `--radius-sm`, `--radius-md`, `--radius-lg` | 5, 7, 11px | Badges and cells, buttons and inputs, panels |
+| `--control`, `--control-touch` | 34, 42px | Height of controls in a row, and on cards |
+| `--shadow-menu` | | Menus that float over the page |
+
+Numbers that line up use `.money`, which makes digits the same width.
+
+## Adding a working table
+
+1. Register the columns with `addTable()` in the page's own script. Load it after `tables.js` and before `app.js`, and add it to `FILES` in `fincom/__main__.py`.
+2. Add the page to `workPages` in `tables.js`.
+3. Describe its editable fields in `editors`, and its amount box in `amountForms` if it has one.
+4. Write a row function that returns `{state, cells}`, and draw it with `dataTable()`.
+5. Add server checks and tests for anything new it saves.
+6. Run `python3 -m unittest discover -s tests`. Then try it with the keyboard alone, at all three widths, in both themes.
+
+`static/directory.js` is the smallest example, and `static/debts.js` shows an amount box and two tables.
+
+## Not yet converted
+
+- Future income, Payoff plan, Insights, and Settings still use `gridTable()` and edit in dialogs.
+- Some older styles have literal colors and sizes. Replace them with tokens when you change those rules, and lower `OLD_LITERAL_COLORS` in the test.
