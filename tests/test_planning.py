@@ -120,13 +120,11 @@ class PlanningTest(TestCase):
         debt, = strategy_export(value, TODAY)['debts']
         self.assertEqual((debt['balance'], debt['minimum']), (90000, 10000))
 
-    def test_quick_payment_uses_exact_remaining_and_undo_removes_only_quick_entry(self):
+    def test_quick_payment_undo_removes_only_quick_entry(self):
         value = state()
         value['bills'] = [bill('card', 12)]
         identifier = 'card@2026-12'
         mutate(value, 'payment', {'id': identifier, 'amount': 2000, 'date': TODAY.isoformat()}, TODAY)
-        with self.assertRaisesRegex(ValueError, 'quick payment is unavailable'):
-            mutate(deepcopy(value), 'quick-item', {'id': identifier, 'operation': 'paid', 'amount': 10000}, TODAY)
         mutate(value, 'quick-item', {'id': identifier, 'operation': 'paid', 'amount': 8000}, TODAY)
         first, quick = value['items'][0]['payments']
         self.assertFalse(first.get('quick', False))
@@ -147,13 +145,10 @@ class PlanningTest(TestCase):
                                     'minimum': 10000, 'source_status': 'Needs verification'}, TODAY)
         draft, gap = dashboard(value, TODAY)['selected']['items']
         self.assertTrue(draft['can_verify'])
-        self.assertFalse(draft['can_quick_pay'])
         self.assertFalse(gap['can_verify'])
-        self.assertFalse(gap['can_quick_pay'])
         mutate(value, 'quick-item', {'id': draft['id'], 'operation': 'verify'}, TODAY)
         reviewed = dashboard(value, TODAY)['selected']['items'][0]
         self.assertEqual((reviewed['status'], reviewed['paid'], reviewed['needs_review']), ('Verified', 0, False))
-        self.assertTrue(reviewed['can_quick_pay'])
         mutate(value, 'quick-item', {'id': draft['id'], 'operation': 'unverify'}, TODAY)
         self.assertEqual(dashboard(value, TODAY)['selected']['items'][0]['status'], 'Review')
 

@@ -173,15 +173,7 @@ th:last-child, td:last-child { padding-right: 20px; }
 .account-icon svg { width: 15px; height: 15px; }
 .account-icon.utility { background: #e5f3f0; color: #087562; }
 .account-icon.other { background: #eaf0fc; color: #426391; }
-.item-quick-actions {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 0 9px;
-  margin: 2px 0 0 37px;
-}
-.item-quick-actions .button {
-  min-height: 27px; font-size: 11px; white-space: normal; text-align: left; justify-content: start;
-}
-.item-quick-actions .button svg, .review-done svg { width: 13px; height: 13px; }
-.item-quick-actions [data-operation^="undo"], .item-quick-actions [data-operation="unverify"] { color: var(--muted); }
+.review-done svg { width: 13px; height: 13px; }
 .meta { color: var(--muted); font-size: 11px; line-height: 1.4; }
 .date-cell, .status-cell { white-space: nowrap; }
 .badge {
@@ -293,7 +285,6 @@ dialog::backdrop { background: #141b3b70; }
   th:first-child, td:first-child { padding-left: 13px; }
   th:last-child, td:last-child { padding-right: 13px; }
   .account-icon { display: none; }
-  .item-quick-actions { margin-left: 0; }
 }
 @media (max-width: 940px) {
   .sidebar { width: 70px; align-items: center; padding: 20px 7px 15px; }
@@ -311,7 +302,6 @@ dialog::backdrop { background: #141b3b70; }
   .summary-card { min-height: 158px; }
   .summary-card .button { margin-top: 4px; }
   .account-icon { display: grid; }
-  .item-quick-actions { margin-left: 37px; }
 }
 @media (max-width: 540px) {
   .sidebar { width: auto; inset: auto 0 0; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); }
@@ -335,15 +325,8 @@ dialog::backdrop { background: #141b3b70; }
   .panel-head { padding: 15px 13px 10px; }
   .controls, .panel-body, .review-list { padding-left: 13px; padding-right: 13px; }
   .account-icon { display: none; }
-  .item-quick-actions { margin-left: 0; }
   .account-cell { min-width: 115px; }
-  .bill-panel th:nth-child(3), .bill-panel td:nth-child(3),
-  .bill-panel th:last-child, .bill-panel td:last-child { display: none; }
-  .bill-panel th, .bill-panel td { padding-inline: 6px; }
-  .bill-panel th:first-child, .bill-panel td:first-child { padding-left: 10px; }
-  .bill-panel .account-cell { min-width: 88px; }
   .bill-panel .account-name { text-decoration: underline; text-underline-offset: .14em; }
-  .bill-panel .status-cell, .bill-panel .badge { white-space: normal; }
   .promo-panel th:nth-child(3), .promo-panel td:nth-child(3),
   .promo-panel th:nth-child(5), .promo-panel td:nth-child(5) { display: none; }
   .promo-panel td, .promo-panel th { padding-inline: 6px; }
@@ -565,4 +548,115 @@ dialog .callout { margin-bottom: 0; }
 }
 @media (max-width: 760px) {
   .payoff-inputs { grid-template-columns: 1fr; }
+}
+
+/* Bill pay on Overview. The list takes the full width and turns into cards when its panel is narrow. */
+:root { --stamp: #087a5f; --paid-row: #eefaf5; --edit-hover: #f1effc; }
+:root[data-theme="dark"] { --stamp: #6df2c0; --paid-row: #1f4450; --edit-hover: #35507a; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.overview-grid .bill-panel, .overview-grid .side-stack { grid-column: 1 / -1; min-width: 0; }
+.overview-grid .hero, .overview-grid .summary-card { min-height: 0; }
+.bill-panel { container: bills / inline-size; }
+.bill-panel .panel-head { flex-wrap: wrap; padding-bottom: 8px; }
+.page-head:has(+ .overview-grid) { margin-bottom: 16px; }
+.page-head:has(+ .overview-grid) h1 { font-size: clamp(25px, 2.4vw, 34px); }
+.page-head:has(+ .overview-grid) p { margin-top: 4px; }
+.paybar {
+  position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: end; gap: 10px 18px;
+  padding: 10px 20px 13px; background: var(--surface);
+}
+.pay-progress { flex: 1 1 260px; display: grid; gap: 7px; }
+.pay-progress > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 14px; }
+.pay-progress strong { font-size: 15px; }
+.pay-progress span { color: var(--muted); font-size: 13px; }
+.pay-progress progress { height: 9px; --bar: var(--stamp); }
+.paybar.done .pay-progress strong { color: var(--stamp); }
+.pay-date { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 650; white-space: nowrap; }
+.pay-date input:not([type=checkbox]) { width: auto; min-height: 34px; font-size: 13px; }
+.column-menu { position: relative; }
+.column-menu > summary { list-style: none; min-height: 34px; }
+.column-menu > summary::-webkit-details-marker { display: none; }
+.column-menu > summary::after { content: "▾"; }
+.column-list {
+  position: absolute; right: 0; top: calc(100% + 5px); z-index: 3; width: 240px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 9px; background: var(--surface); box-shadow: 0 14px 38px #10183055;
+}
+.column-choice { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 4px; padding: 2px 0; }
+.column-choice .button { min-width: 29px; min-height: 29px; }
+.button[disabled] { cursor: default; }
+
+.bill-table { table-layout: fixed; }
+.bill-table th { position: relative; padding-right: 11px; overflow: hidden; text-overflow: ellipsis; }
+.bill-table td { overflow-wrap: anywhere; }
+.bill-table .account-cell { min-width: 0; }
+.bill-table .col-pay { padding-block: 8px; }
+.sort-button { padding: 0; border: 0; background: none; font-weight: inherit; white-space: nowrap; }
+.sort-button:hover { color: var(--accent-dark); text-decoration: underline; }
+.column-grip { position: absolute; inset: 0 0 0 auto; width: 11px; cursor: col-resize; touch-action: none; }
+.column-grip::after { content: ""; position: absolute; inset: 7px 1px 7px auto; width: 2px; border-radius: 2px; background: var(--border); }
+.column-grip:hover::after, .column-grip:focus-visible::after, .column-grip.dragging::after { inset-block: 0; background: var(--accent); }
+.column-grip:focus-visible { outline: none; }
+.cell-edit {
+  max-width: 100%; margin: -5px -7px; padding: 4px 6px; white-space: nowrap; border: 1px dashed transparent; border-radius: 5px;
+  background: none; font-variant-numeric: inherit; text-align: inherit;
+}
+.cell-edit:hover, .cell-edit:focus-visible { border-color: var(--accent); background: var(--edit-hover); }
+.cell-form input:not([type=checkbox]) { min-height: 32px; padding: 3px 6px; font-size: 13px; text-align: inherit; }
+.pay-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pay-input { position: relative; flex: 1 1 88px; max-width: 150px; }
+.pay-input > span { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--muted); }
+.pay-input input:not([type=checkbox]) { min-height: 34px; padding: 4px 8px 4px 20px; font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.pay-input input:not([type=checkbox]) { scroll-margin-block: 110px 90px; }
+.pay-button { min-height: 34px; }
+.pay-form:focus-within .pay-button { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.pay-note { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; margin-top: 3px; color: var(--muted); font-size: 11px; }
+.pay-note .button, .paid-cell .button { min-height: 22px; font-size: 11px; color: var(--muted); }
+.pay-note .button svg, .paid-cell .button svg { width: 12px; height: 12px; }
+.bill-table tbody tr.is-paid, [data-theme="dark"] .bill-table tbody tr.is-paid { background: var(--paid-row); }
+.bill-table tr.is-paid td:first-child { box-shadow: inset 4px 0 var(--stamp); }
+.bill-table tr.is-partial td:first-child { box-shadow: inset 4px 0 var(--amber); }
+.paid-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+.paid-cell > div { display: grid; justify-items: start; }
+.stamp {
+  display: inline-grid; justify-items: center; padding: 3px 12px 4px; margin: 2px 0 2px 4px; transform: rotate(-7deg);
+  border: 3px double var(--stamp); border-radius: 6px; color: var(--stamp); text-transform: uppercase; line-height: 1.05;
+}
+.stamp b { font-size: 20px; font-weight: 800; letter-spacing: .14em; margin-right: -.14em; }
+.stamp small { font-size: 9px; font-weight: 700; letter-spacing: .1em; }
+.stamp.assumed { border-style: dashed; border-width: 2px; }
+.stamp.assumed b { font-size: 13px; }
+.stamp.fresh { animation: stamp .32s cubic-bezier(.2, 1.3, .4, 1) both; }
+@keyframes stamp {
+  from { opacity: 0; transform: rotate(-16deg) scale(2.1); }
+  55% { opacity: 1; transform: rotate(-7deg) scale(.92); }
+  to { transform: rotate(-7deg) scale(1); }
+}
+/* Keep messages clear of the payment column. */
+@media (min-width: 541px) { .toast { right: auto; left: 94px; } }
+@media (min-width: 941px) { .toast { left: 214px; } }
+@media (min-width: 1161px) { .toast { left: 249px; } }
+@media (prefers-reduced-motion: reduce) { .stamp.fresh { animation: none; } }
+@media (min-width: 761px) {
+  .overview-grid .cash-chart { grid-template-rows: repeat(3, auto); grid-auto-flow: column; grid-auto-columns: 1fr; column-gap: 24px; }
+}
+@container bills (max-width: 880px) { .pay-button svg { display: none; } }
+@container bills (max-width: 700px) {
+  .bill-table, .bill-table tbody { display: block; }
+  .bill-table colgroup { display: none; }
+  .bill-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .bill-table tr { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 12px; padding: 13px 16px; border-bottom: 1px solid var(--border); }
+  .bill-table tr.is-paid { box-shadow: inset 4px 0 var(--stamp); }
+  .bill-table tr.is-partial { box-shadow: inset 4px 0 var(--amber); }
+  .bill-table td, .bill-table td:first-child, .bill-table td:last-child { padding: 0; border: 0; box-shadow: none !important; text-align: left; }
+  .bill-table td:empty, .bill-table .col-details { display: none; }
+  .bill-table .col-bill { grid-column: 1 / -1; order: -1; }
+  .bill-table .col-pay { grid-column: 1 / -1; order: 1; }
+  .bill-table .col-status { order: 2; }
+  .bill-table :is(.col-due, .col-plan, .col-minimum, .col-budget)::before { content: attr(data-label) " "; color: var(--muted); font-size: 11px; }
+  .bill-table .cell-edit { margin: 0; }
+  .bill-table .cell-form { display: inline-block; max-width: 150px; }
+  .pay-input { max-width: none; }
+  .pay-input input:not([type=checkbox]) { min-height: 42px; font-size: 16px; }
+  .pay-button { min-height: 42px; padding-inline: 16px; }
+  .paybar { position: static; padding-inline: 16px; }
 }

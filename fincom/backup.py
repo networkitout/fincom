@@ -186,6 +186,7 @@ def check_workspace(state):
         optional_day(row.get('verified_on'))
         for payment in row['payments']:
             flag(payment.get('quick', False))
+            flag(payment.get('settles', False))
         optional_day(row.get('source_payday'))
         if 'cycle' in row:
             cycle = row['cycle']

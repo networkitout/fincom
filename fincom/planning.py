@@ -158,13 +158,12 @@ def decorate(row, today):
                 and (row['due_on'] or row['planned_on']) < today.isoformat())
     assumed = target if autopaid else 0
     remaining_min = max(0, row['minimum'] - paid - assumed) if row['minimum'] is not None else None
-    settled = closed or autopaid or (bool(row['payments']) and paid >= target)
+    # Marking a bill paid from its row accepts a smaller amount than planned, as long as it covers the minimum.
+    marked_paid = any(payment.get('settles') for payment in row['payments']) and paid >= (row['minimum'] or 0)
+    settled = closed or autopaid or marked_paid or (bool(row['payments']) and paid >= target)
     remaining = 0 if settled else max(0, target - paid)
     past_due = bool(row['due_on'] and row['due_on'] < today.isoformat() and remaining_min)
     can_verify = not settled and not blocked and not row.get('expense')
-    can_pay = remaining > 0 and not blocked and not row.get('expense') and (
-        verified or not (past_due or flagged or draft)
-    )
     if closed:
         status = 'Closed'
     elif autopaid:
@@ -188,7 +187,7 @@ def decorate(row, today):
     return {**row, 'paid': paid, 'assumed': assumed, 'remaining': remaining, 'remaining_min': remaining_min,
             'plan_gap': source_gap, 'status': status, 'settled': settled,
             'needs_review': not settled and (blocked or past_due or ((flagged or draft) and not verified)),
-            'can_verify': can_verify, 'can_quick_pay': can_pay}
+            'can_verify': can_verify}
 
 
 def period(state, index, rows, today):

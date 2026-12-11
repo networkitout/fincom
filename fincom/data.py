@@ -465,6 +465,9 @@ def save_item(state, payload):
             raise ValueError('Plan the payment on or before the contractual due date.')
         if any(item[key] != updated[key] for key in ('planned_on', 'due_on', 'planned', 'minimum', 'source_status')):
             item.pop('verified_on', None)
+        if any(item[key] != updated[key] for key in ('planned', 'minimum')):
+            for event in item['payments']:
+                event.pop('settles', None)
         item.pop('quick_snapshot', None)
         item.setdefault('cycle', (item['due_on'] or item['planned_on'])[:7])
         item.update(updated)
@@ -504,7 +507,7 @@ def restore_plan(state, identifier):
     drop_unused_quick_item(state, item)
 
 
-def log_payment(state, payload, today, quick=False):
+def log_payment(state, payload, today, quick=False, settles=False):
     item = get_item(state, payload.get('id'))
     if item.get('plan_removed'):
         raise ValueError('Restore this plan before logging a payment.')
@@ -520,6 +523,8 @@ def log_payment(state, payload, today, quick=False):
     }
     if quick:
         event['quick'] = True
+    if settles:
+        event['settles'] = True
     item['payments'].append(event)
 
 
@@ -544,10 +549,12 @@ def quick_item(state, payload, today):
         if not item.pop('verified_on', None):
             raise ValueError('This item has no verification to undo.')
     elif request == 'paid':
-        expected = integer(payload.get('amount'), 'payment amount', minimum=1, optional=False)
-        if not row.get('can_quick_pay') or expected != row['remaining']:
-            raise ValueError('The quick payment is unavailable. Open Details to check the amount or log a payment.')
-        log_payment(state, {'id': identifier, 'amount': expected, 'date': today.isoformat()}, today, quick=True)
+        if row['settled'] and not row['assumed']:
+            raise ValueError('This item is already marked paid. Open Details to log another payment.')
+        amount = integer(payload.get('amount'), 'payment amount', minimum=1, optional=False)
+        covers_minimum = row['paid'] + amount >= (item['minimum'] or 0)
+        log_payment(state, {'id': identifier, 'amount': amount, 'date': payload.get('date') or today.isoformat()},
+                    today, quick=True, settles=covers_minimum and not item.get('expense'))
     else:
         event = item['payments'][-1] if item['payments'] else {}
         if not event.get('quick') or event['id'] != payload.get('payment_id'):

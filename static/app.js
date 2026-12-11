@@ -171,7 +171,7 @@ function overview() {
   const ownItems = period.items.filter(row => row.scope === 'paycheck');
   const counts = {
     all: ownItems.length,
-    todo: ownItems.filter(row => row.remaining > 0).length,
+    todo: ownItems.filter(needsPayment).length,
     paid: ownItems.filter(row => row.settled).length,
     expenses: ownItems.filter(row => row.expense).length,
     other: period.items.length - ownItems.length,
@@ -181,7 +181,7 @@ function overview() {
     if (row.scope !== 'paycheck') return false;
     if (filter === 'paid') return row.settled;
     if (filter === 'expenses') return row.expense;
-    if (filter === 'todo') return row.remaining > 0;
+    if (filter === 'todo') return needsPayment(row);
     return true;
   });
   return heading('Your pay period', 'See what each paycheck needs to cover.', button(
@@ -217,20 +217,15 @@ function overview() {
         <a class="button link" href="#debt">View debt tracker ${icon('arrow')}</a>
       </section>
       <section class="panel bill-panel">
-        ${panelHead(counts.expenses ? 'Bills and expenses in this period' : 'Bills in this period',
-          `${counts.todo} open · ${money(period.remaining)} still budgeted`,
-          period.index !== dashboard.upcoming_index ? button('Upcoming payday', 'period', {id: dashboard.upcoming_index, style: 'link small'}) : '')}
-        ${counts.expenses ? `<div class="budget-line"><span>Recurring expenses</span>
-          <span>${money(period.expense_budget)} planned · ${money(period.expense_spent)} spent · ${money(period.expense_remaining)} left to spend</span></div>` : ''}
-        <div class="controls">
-          ${[['all', counts.expenses ? 'All items' : 'All bills'], ['todo', 'To pay'],
-             ['paid', counts.expenses ? 'Completed' : 'Paid'],
+        ${panelHead(counts.expenses ? 'Bills and expenses' : 'Bills', 'Type what you paid and press Enter. Click a date or amount to change it.',
+          `<div class="actions">${[['all', 'All'], ['todo', 'To pay'], ['paid', counts.expenses ? 'Completed' : 'Paid'],
              ...(counts.expenses ? [['expenses', 'Expenses']] : []), ['other', 'Other funding']]
             .map(([key, title]) => filterButton(`${title} ${counts[key]}`, 'filter', key, filter)).join('')}
-        </div>
-        ${gridTable([[counts.expenses ? 'Item' : 'Bill'], [counts.expenses ? 'Due / planned' : 'Due'],
-          ['Minimum', 'numeric'], ['Budgeted', 'numeric'], ['Status'], ['']],
-          chosen.map(paymentRow).join(''), 'There are no items in this view.')}
+            ${period.index !== dashboard.upcoming_index ? button('Upcoming payday', 'period', {id: dashboard.upcoming_index, style: 'link small'}) : ''}</div>`)}
+        ${payBar(ownItems)}
+        ${counts.expenses ? `<div class="budget-line"><span>Recurring expenses</span>
+          <span>${money(period.expense_budget)} planned · ${money(period.expense_spent)} spent · ${money(period.expense_remaining)} left to spend</span></div>` : ''}
+        ${billTable(chosen)}
       </section>
       <aside class="side-stack" aria-label="Paycheck outlook">
         ${cashChart()}
@@ -238,40 +233,11 @@ function overview() {
     </div>`;
 }
 
-function paymentRow(row) {
-  const budgeted = row.planned == null && row.minimum == null && !row.paid ? null : row.paid + row.assumed + row.remaining;
-  const paymentStatuses = {'Past due · verify': 'Past due', Verified: 'Planned', 'Autopay assumed': 'Autopay',
-    Review: row.duplicate ? 'Multiple entries' : row.plan_gap ? 'Below minimum' : 'Planned',
-    'Needs verification': 'Planned', Unconfirmed: 'Planned'};
-  const status = paymentStatuses[row.status] ?? row.status;
-  return `<tr>
-    <td>${accountCell(row.name, row.expense ? row.category + ' · Budget' : row.autopay === 'yes' ? row.category + ' · Autopay' : row.category, row.id, 'payment')}
-      ${quickItemActions(row)}</td>
-    <td class="date-cell">${row.expense ? dateLabel(row.planned_on) : dateLabel(row.due_on)}
-      ${!row.expense && row.planned_on !== row.due_on ? `<div class="meta">Plan ${dateLabel(row.planned_on)}</div>` : ''}</td>
-    <td class="numeric money">${money(row.plan_removed ? null : row.minimum)}</td><td class="numeric money">${money(budgeted)}</td>
-    <td class="status-cell">${statusBadge(status)}</td>
-    <td>${button(row.settled ? 'View' : 'Details', 'payment', {id: row.id, style: 'small', title: `${row.settled ? 'View' : 'Open'} ${row.name} payment details`})}</td>
-  </tr>`;
-}
-
-function quickItemActions(row) {
-  const actions = [];
-  const latestPayment = row.payments.at(-1);
-  if (row.can_quick_pay) {
-    actions.push(quickItemButton(row, 'paid', `Mark ${money(row.remaining)} paid`, 'check', {amount: row.remaining}));
-  }
-  if (latestPayment?.quick) {
-    actions.push(quickItemButton(row, 'undo-paid', 'Undo payment', 'left', {paymentId: latestPayment.id}));
-  }
-  return actions.length ? `<div class="item-quick-actions">${actions.join('')}</div>` : '';
-}
-
-function quickItemButton(row, operation, text, symbol, {amount = '', paymentId = ''} = {}) {
+function quickItemButton(row, operation, text, symbol, {paymentId = ''} = {}) {
   const label = `${text} for ${row.name}`;
   return `<button type="button" class="button link small" data-command="quick-item" data-operation="${operation}"
-    data-id="${h(row.id)}" data-amount="${amount}" data-payment-id="${h(paymentId)}"
-    title="${h(operation === 'paid' ? label + ' today' : label)}" aria-label="${h(label)}"${quickPending.has(row.id) ? ' disabled' : ''}>
+    data-id="${h(row.id)}" data-payment-id="${h(paymentId)}"
+    title="${h(label)}" aria-label="${h(label)}"${quickPending.has(row.id) ? ' disabled' : ''}>
     ${icon(symbol)}${h(text)}</button>`;
 }
 
@@ -865,11 +831,18 @@ function drawThemeToggle() {
 }
 
 function draw() {
+  if (holdDraw()) return;
   drawNav();
+  const restoreFocus = page === 'overview' ? keepFocus() : null;
   const renderPage = {overview, bills: billsPage, debt: debtPage, 'future-income': futureIncomePage,
     insights: insightsPage, settings: settingsPage, payoff: payoffPage}[page];
   main.innerHTML = renderPage();
   if (page === 'payoff') drawPayoffChart();
+  if (page === 'overview') {
+    sizeBillColumns();
+    restoreFocus();
+    justPaid.clear();
+  }
 }
 
 async function readJson(response) {
@@ -1415,14 +1388,14 @@ function commands(event) {
 }
 
 function queueQuickItem(control) {
-  const {id, operation, amount, paymentId} = control.dataset;
-  const payload = {id, operation, amount: Number(amount), payment_id: paymentId};
+  const {id, operation, paymentId} = control.dataset;
+  const payload = {id, operation, payment_id: paymentId};
   const message = {verify: 'Plan verified.', unverify: 'Verification undone.',
-    paid: `${money(payload.amount)} marked paid for today.`, 'undo-paid': 'Quick payment undone.'}[operation];
+    'undo-paid': 'Payment undone.'}[operation];
   queueRowAction(control, 'quick-item', payload, message);
 }
 
-function queueRowAction(control, action, payload, successMessage) {
+function queueRowAction(control, action, payload, successMessage, onSuccess) {
   const {id} = payload;
   if (quickPending.has(id)) return;
   quickPending.add(id);
@@ -1437,6 +1410,7 @@ function queueRowAction(control, action, payload, successMessage) {
       }));
       view.state.revision = result.revision;
       undo = result.revision - 1;
+      onSuccess?.();
     } catch (error) {
       message = error.message;
     } finally {
