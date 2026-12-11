@@ -14,9 +14,11 @@ Set a password, then open [http://localhost:8080](http://localhost:8080) and sig
 docker compose exec fincom python -m fincom --set-password
 ```
 
+To open FinCom from other devices on your network, see [Run FinCom on a Linux server](SERVER.md).
+
 On a fresh database, choose **Import workbook** and select the supplied Excel file. The importer expects the workbook’s original tabs and headings and preserves its dated payment plans and balance history. It also carries over unpaid and unverified items for review. Import is available before the first saved change.
 
-Compose publishes the web app on the host loopback interface and stores the SQLite database in the `fincom-data` named volume. FinCom is single-user, with one password. The app reads and writes your data locally. Strategy downloads go to your browser. The original workbook and local databases are excluded from the Docker build context.
+Compose makes the web app available only on the computer running it, unless you set `FINCOM_BIND`, and stores the SQLite database in the `fincom-data` named volume. FinCom is single-user, with one password. The app reads and writes your data locally. Strategy downloads go to your browser. The original workbook and local databases are excluded from the Docker build context.
 
 ### Signing in
 
@@ -30,7 +32,7 @@ FinCom uses plain HTTP, which doesn't hide your password or finances from someon
 
 ### Other settings
 
-Set `FINCOM_PORT` to use a different host port and `FINCOM_TIMEZONE` to use a different local timezone. The defaults are 8080 and `America/New_York`.
+Put settings in a file named `.env`. [.env.example](.env.example) lists them all. `FINCOM_PORT` changes the port from 8080, and `FINCOM_TIMEZONE` changes the time zone from `America/New_York`. `FINCOM_BIND=0.0.0.0` lets other devices on your network reach FinCom. FinCom answers to `localhost` and any private IP address. List other names in `FINCOM_ALLOWED_HOSTS`.
 
 ## Plan by payday
 

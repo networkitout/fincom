@@ -151,9 +151,10 @@ function welcome() {
   return heading('Your pay period', 'Plan your bills around each payday.') +
     `<section class="panel empty setup">
       <span class="symbol">${icon('upload')}</span><br>
-      <h2>Start with your bills workbook</h2>
-      <p>Bring in your bills, paycheck plan, balances, and statement follow-ups. You can also start by entering your payday schedule.</p>
+      <h2>Bring in your bills</h2>
+      <p>Import your bills workbook, or restore a backup from another computer. You can also start by entering your payday schedule.</p>
       <div class="actions">${button('Import workbook', 'import', {style: 'primary', symbol: 'upload'})}
+        ${button('Restore from backup', 'restore-select', {symbol: 'upload'})}
         <a class="button" href="#settings">Set up paydays</a></div>
     </section>`;
 }

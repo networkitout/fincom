@@ -1,4 +1,5 @@
 import argparse
+import ipaddress
 import json
 import os
 import sys
@@ -23,7 +24,35 @@ FILES = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascrip
          '/styles.css': ('styles.css', 'text/css'), '/favicon.svg': ('favicon.svg', 'image/svg+xml')}
 
 
+def allowed_hosts(names):
+    return {'localhost', *(name.strip().lower() for name in names.split(',') if name.strip())}
+
+
+def host_matches(header, allowed):
+    """Whether a request's Host header is an address FinCom answers to.
+
+    A hostile site can point its own domain name at this machine to get past the browser's protections, so names have to
+    be listed. It can't do that with an IP address, so any address on a private network is fine.
+    """
+    try:
+        host = urlsplit('//' + header)
+        host.port
+    except ValueError:
+        return False
+    if not host.hostname or host.username is not None or host.path or host.query or host.fragment or '#' in header or '?' in header:
+        return False
+    if host.hostname in allowed:
+        return True
+    try:
+        return not ipaddress.ip_address(host.hostname).is_global
+    except ValueError:
+        return False
+
+
 class Handler(BaseHTTPRequestHandler):
+    # Drop connections that go quiet, so they can't pile up.
+    timeout = 60
+
     def log_message(self, format, *args):
         # Keep finance activity and query parameters out of the server log.
         pass
@@ -73,12 +102,7 @@ class Handler(BaseHTTPRequestHandler):
                              'setup': setup})
 
     def host_allowed(self):
-        try:
-            host = urlsplit('//' + self.headers.get('Host', ''))
-            return (host.hostname in self.server.allowed_hosts and not host.username
-                    and not host.path and not host.query and not host.fragment)
-        except ValueError:
-            return False
+        return host_matches(self.headers.get('Host', ''), self.server.allowed_hosts)
 
     def reject_mutation(self):
         origin = self.headers.get('Origin')
@@ -98,7 +122,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if not self.host_allowed():
-            self.send_json(403, {'error': 'Open FinCom using an allowed host.'})
+            self.send_json(403, {'error': 'FinCom doesn’t know this address. Use the server’s IP address, or add this name to FINCOM_ALLOWED_HOSTS.'})
             return
         url = urlsplit(self.path)
         if url.path in FILES:
@@ -315,9 +339,7 @@ def main():
         server.store = store
         server.auth = auth
         server.zone = zone
-        server.allowed_hosts = {value.strip().lower() for value in os.getenv(
-            'FINCOM_ALLOWED_HOSTS', '127.0.0.1,localhost,[::1]').split(',') if value.strip()}
-        server.allowed_hosts = {value.strip('[]') for value in server.allowed_hosts}
+        server.allowed_hosts = allowed_hosts(os.getenv('FINCOM_ALLOWED_HOSTS', ''))
         print(f'FinCom is listening on port {server.server_port}.', flush=True)
         if not auth.ready():
             print('Set a password to use FinCom: python -m fincom --set-password', flush=True)
