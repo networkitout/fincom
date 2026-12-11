@@ -1,0 +1,5 @@
+*
+!fincom/
+!fincom/*.py
+!static/
+!static/*

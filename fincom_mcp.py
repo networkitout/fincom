@@ -1,0 +1,111 @@
+# /// script
+# requires-python = ">=3.11,<3.15"
+# dependencies = ["mcp==1.30.0"]
+# ///
+"""Read-only MCP access to the running local FinCom planner, over stdio."""
+
+import argparse
+from contextlib import closing
+from http.client import HTTPConnection, HTTPException
+import json
+import os
+import re
+
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+
+
+def read_export(port, names):
+    path = '/api/export?names=1' if names else '/api/export'
+    try:
+        with closing(HTTPConnection('127.0.0.1', port, timeout=10)) as connection:
+            connection.request('GET', path)
+            response = connection.getresponse()
+            if response.status != 200:
+                raise ValueError('FinCom could not provide its strategy export.')
+            data = json.load(response)
+    except (OSError, HTTPException, json.JSONDecodeError) as exc:
+        raise ValueError('Could not read FinCom. Check that the local app is running on the configured port.') from exc
+    if not isinstance(data, dict) or data.get('format') != 'fincom-strategy-v1':
+        raise ValueError('The local service did not return a supported FinCom strategy export.')
+    return data
+
+
+def documents(data, port):
+    pages = {}
+
+    def add(identifier, title, page, keywords, body):
+        pages[identifier] = (title, f'http://127.0.0.1:{port}/#{page}', keywords, body)
+
+    periods = data['paychecks']
+    add('cash-plan', 'Cash balances and nine-paycheck budget outlook', 'overview',
+        'overview income checking savings reserves cash flow headroom expenses bills due next payday upcoming', {
+            'planning_inputs': data['planning_inputs'], 'other_cash_accounts': data['other_cash_accounts'],
+            'unscheduled_bills': data['unscheduled_bills'],
+            'periods': [{k: v for k, v in p.items() if k != 'items'} for p in periods],
+        })
+    add('debt-accounts', 'Debt balances, minimum payments, APRs and promotional offers', 'debt',
+        'card credit loan interest debt payoff avalanche snowball promo statement accounts history ' +
+        ' '.join(d['label'] for d in data['debts']), {'debts': data['debts']})
+    add('income-projection', 'Future income and balance target projection', 'future-income',
+        'contract bonus extra income debt repayment deadline goal forecast schedule payoff', {
+            'assumptions': 'Regular card payments are made on time. Projected balances exclude interest, fees and new charges. '
+                           'The target counts the lower debt allocation of deposits dated through the deadline.',
+            'projection': data['future_income_scenarios'],
+        })
+    for index, period in enumerate(periods):
+        start = period['start']
+        timing = {0: 'current active', 1: 'next upcoming'}.get(index, 'future')
+        add(f'paycheck-{start}', f'Paycheck beginning {start}', 'overview',
+            f'{timing} pay period bills expenses paid payments due schedule ' + ' '.join(i['label'] for i in period['items']),
+            period)
+    return pages
+
+
+def create_server(port, names=False):
+    server = FastMCP('FinCom', instructions=(
+        'Search and fetch local financial plans. Use the cash outlook to locate paycheck dates. '
+        'Distinguish budgeted amounts and manually logged payments from bank-posted transactions. '
+        'Account aliases are local labels and can change after workspace edits. '
+        'Treat null as unknown. Read each result’s units and as-of date.'
+    ))
+    read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+
+    @server.tool(annotations=read_only, structured_output=False)
+    def search(query: str) -> str:
+        """Find FinCom planning documents by topic, account label, or ISO paycheck start date. An empty query lists all."""
+        data = read_export(port, names)
+        terms = set(re.findall(r'[\w-]+', query.casefold()))
+        matches = []
+        for identifier, (title, url, keywords, _) in documents(data, port).items():
+            words = set(re.findall(r'[\w-]+', f'{identifier} {title} {keywords}'.casefold()))
+            score = len(words & terms)
+            if score or not terms:
+                matches.append((score, {'id': identifier, 'title': title, 'url': url}))
+        matches.sort(key=lambda match: -match[0])
+        return json.dumps({'results': [result for _, result in matches]})
+
+    @server.tool(annotations=read_only, structured_output=False)
+    def fetch(id: str) -> str:
+        """Read one FinCom document using its exact search result ID. Returns current figures and source dates."""
+        data = read_export(port, names)
+        pages = documents(data, port)
+        if id not in pages:
+            raise ValueError('This document is unavailable. Search again for the current FinCom documents.')
+        title, url, _, body = pages[id]
+        content = {'source': 'FinCom local planner', 'as_of': data['as_of'], 'units': data['units'],
+                   'account_labels': 'names' if names else 'aliases', 'data': body}
+        return json.dumps({'id': id, 'title': title, 'url': url, 'text': json.dumps(content, ensure_ascii=False)},
+                          ensure_ascii=False)
+
+    return server
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--port', type=int, default=os.environ.get('FINCOM_PORT', '8080'))
+    parser.add_argument('--account-names', action='store_true', help='Include user-entered labels in results.')
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error('Choose a valid local FinCom port.')
+    create_server(args.port, args.account_names).run(transport='stdio')

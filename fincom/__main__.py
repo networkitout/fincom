@@ -1,0 +1,250 @@
+import argparse
+import json
+import os
+import sys
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
+
+from .backup import MAX_BACKUP, make_backup, read_backup
+from .data import Conflict, Store, mutate, subject
+from .planning import dashboard, future_income_plan, payoff_plan, projected_load, review_backlog, strategy_export
+from .workbook import MAX_UPLOAD, read_workbook
+
+
+STATIC = Path(__file__).resolve().parent.parent / 'static'
+FILES = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'), '/theme.js': ('theme.js', 'text/javascript'),
+         '/styles.css': ('styles.css', 'text/css'), '/favicon.svg': ('favicon.svg', 'image/svg+xml')}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        # Keep finance activity and query parameters out of the server log.
+        pass
+
+    def reply(self, status, body, content_type='application/json', disposition=None):
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Content-Security-Policy',
+                         "default-src 'self'; script-src 'self'; style-src 'self'; "
+                         "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        if disposition:
+            self.send_header('Content-Disposition', disposition)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_json(self, status, content, disposition=None):
+        self.reply(status, json.dumps(content, ensure_ascii=False, allow_nan=False).encode('utf-8'),
+                   'application/json; charset=utf-8', disposition)
+
+    def host_allowed(self):
+        try:
+            host = urlsplit('//' + self.headers.get('Host', ''))
+            return (host.hostname in self.server.allowed_hosts and not host.username
+                    and not host.path and not host.query and not host.fragment)
+        except ValueError:
+            return False
+
+    def reject_mutation(self):
+        origin = self.headers.get('Origin')
+        try:
+            parsed = urlsplit(origin) if origin else None
+            same_origin = not parsed or (parsed.scheme in {'http', 'https'}
+                                          and parsed.netloc == self.headers.get('Host'))
+        except ValueError:
+            same_origin = False
+        return not same_origin or self.headers.get('X-FinCom-Request') != '1'
+
+    def now(self):
+        return datetime.now(self.server.zone)
+
+    def today(self):
+        return self.now().date()
+
+    def do_GET(self):
+        if not self.host_allowed():
+            self.send_json(403, {'error': 'Open FinCom using an allowed host.'})
+            return
+        url = urlsplit(self.path)
+        if url.path in FILES:
+            path, content_type = FILES[url.path]
+            self.reply(200, (STATIC / path).read_bytes(), content_type + '; charset=utf-8')
+            return
+        if url.path == '/health':
+            self.server.store.read()
+            self.send_json(200, {'status': 'ok'})
+            return
+        if url.path in {'/api/backup', '/api/backup/recovery'}:
+            self.download_backup(url.path)
+            return
+        if url.path not in {'/api/view', '/api/export'}:
+            self.send_json(404, {'error': 'That FinCom page is unavailable.'})
+            return
+        query = parse_qs(url.query)
+        state = self.server.store.read()
+        today = self.today()
+        if url.path == '/api/export':
+            response = strategy_export(state, today, aliases=query.get('names') != ['1'])
+            self.send_json(200, response, f'attachment; filename="fincom-strategy-{today.isoformat()}.json"')
+            return
+        try:
+            index = int(query['period'][0]) if 'period' in query else None
+            response = {'today': today.isoformat(), 'state': state, 'dashboard': dashboard(state, today, index),
+                        'has_recovery': self.server.store.has_recovery()}
+            if query.get('insights') == ['1']:
+                response['insights'] = projected_load(state, today)
+            if query.get('bill_reviews') == ['1']:
+                backlog = review_backlog(state, today)
+                response['bill_reviews'] = backlog['rows']
+                response['bill_reviews_aged'] = {'count': backlog['aged'], 'window_days': backlog['window_days']}
+            if query.get('history') == ['1']:
+                response['history'] = self.server.store.history()
+            if query.get('payoff') == ['1']:
+                extra = query.get('payoff_extra', [''])[0]
+                extra = int(extra) if extra else None
+                if extra is not None and not 0 <= extra <= 100_000_000_000:
+                    raise ValueError
+                income = query.get('payoff_income', [None])[0]
+                if income not in {None, 'low', 'high'}:
+                    raise ValueError
+                response['payoff'] = payoff_plan(state, today, extra, query.get('payoff_installment') == ['1'],
+                                                 income, query.get('payoff_income_repeat') == ['1'])
+            if query.get('future_income') == ['1']:
+                response['future_income'] = future_income_plan(state, today, response['dashboard']['debt'])
+            self.send_json(200, response)
+        except (ValueError, OverflowError):
+            self.send_json(400, {'error': 'Choose a valid pay period or payoff budget.'})
+
+    def download_backup(self, path):
+        label = 'fincom-backup'
+        if path == '/api/backup/recovery':
+            recovery = self.server.store.recovery()
+            if recovery is None:
+                self.send_json(404, {'error': 'There is no pre-restore backup yet.'})
+                return
+            saved_on, state = recovery
+            label = 'fincom-before-restore'
+        else:
+            saved_on, state = self.today().isoformat(), self.server.store.read()
+        self.send_json(200, make_backup(state, saved_on),
+                       f'attachment; filename="{label}-{saved_on}.json"')
+
+    def read_payload(self, limit):
+        try:
+            count = int(self.headers.get('Content-Length', '0'))
+        except ValueError:
+            count = 0
+        if not 0 < count <= limit:
+            self.close_connection = True
+            raise ValueError('Choose a file or record within the upload size limit.')
+        return self.rfile.read(count)
+
+    def do_POST(self):
+        if not self.host_allowed() or self.reject_mutation():
+            self.send_json(403, {'error': 'Open FinCom directly before saving changes.'})
+            return
+        path = urlsplit(self.path).path
+        if path not in {'/api/import', '/api/mutate', '/api/backup/preview', '/api/backup/restore'}:
+            self.send_json(404, {'error': 'That FinCom action is unavailable.'})
+            return
+        try:
+            state = self.server.store.read()
+            revision = state['revision']
+            today = self.today()
+            if path in {'/api/backup/preview', '/api/backup/restore'}:
+                self.handle_restore(path, revision, today)
+                return
+            if path == '/api/import':
+                if revision != 0:
+                    raise Conflict('Import is available before the first saved change in this database.')
+                data = self.read_payload(MAX_UPLOAD)
+                updated, action, name = read_workbook(data, today), 'import', ''
+            else:
+                if self.headers.get_content_type() != 'application/json':
+                    raise ValueError('Send a valid FinCom request.')
+                request = json.loads(self.read_payload(64 * 1024))
+                if not isinstance(request, dict):
+                    raise ValueError('Send a valid FinCom request.')
+                if type(request.get('revision')) is not int or request['revision'] != revision:
+                    raise Conflict('FinCom changed in another session. Reload and try again.')
+                action, payload = request.get('action'), request.get('payload')
+                if action == 'revert':
+                    updated, action, name = self.reverted(payload)
+                else:
+                    name = subject(state, payload)
+                    updated = mutate(state, action, payload, today)
+            written = self.server.store.write(revision, updated, action=action, subject=name, now=self.now())
+            self.send_json(200, {'revision': written['revision'], 'import': written['import']})
+        except Conflict as error:
+            self.send_json(409, {'error': str(error)})
+        except (json.JSONDecodeError, UnicodeError):
+            self.send_json(400, {'error': 'Send a valid FinCom request.'})
+        except ValueError as error:
+            self.send_json(400, {'error': str(error)})
+
+    def reverted(self, payload):
+        target = payload.get('to') if isinstance(payload, dict) else None
+        found = self.server.store.version(target) if type(target) is int else None
+        if found is None:
+            raise ValueError('That version is no longer kept. Choose one from the version history.')
+        undone = next((entry['action'] for entry in self.server.store.history() if entry['revision'] == target), '')
+        return found[1], 'revert:' + (undone or ''), found[0]
+
+    def handle_restore(self, path, revision, today):
+        if path == '/api/backup/restore' and self.headers.get('X-FinCom-Revision') != str(revision):
+            raise Conflict('FinCom changed after the backup preview. Preview the file again to continue.')
+        workspace = read_backup(self.read_payload(MAX_BACKUP))
+        if path == '/api/backup/preview':
+            counts = {key: len(workspace[key]) for key in ('bills', 'debts', 'items', 'actions', 'cash_accounts')}
+            counts['expenses'] = sum(bool(row.get('expense')) for row in workspace['bills'])
+            counts['income_sources'] = len(workspace['future_income']['sources'])
+            self.send_json(200, {'revision': revision, 'counts': counts})
+            return
+        written = self.server.store.restore(revision, workspace, today, now=self.now())
+        self.send_json(200, {'revision': written['revision']})
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Start the FinCom local web application.')
+    parser.add_argument('--host', default=os.getenv('FINCOM_HOST', '127.0.0.1'))
+    parser.add_argument('--port', type=int, default=int(os.getenv('FINCOM_PORT', '8080')))
+    parser.add_argument('--database', type=Path, default=Path(os.getenv('FINCOM_DB', 'data/fincom.sqlite3')))
+    parser.add_argument('--import-workbook', type=Path, help='Import into a new database before serving.')
+    args = parser.parse_args()
+    os.umask(0o077)
+    zone = ZoneInfo(os.getenv('FINCOM_TIMEZONE', 'America/New_York'))
+    today = datetime.now(zone).date()
+    backup_dir = Path(os.getenv('FINCOM_BACKUP_DIR') or args.database.parent / 'backups')
+    store = Store(args.database, today, backup_dir=backup_dir)
+    if args.import_workbook:
+        try:
+            if store.read()['revision'] != 0:
+                raise ValueError('Import is available before the first saved change.')
+            with args.import_workbook.open('rb') as workbook:
+                store.write(0, read_workbook(workbook.read(MAX_UPLOAD + 1), today), action='import',
+                            now=datetime.now(zone))
+            print('FinCom workbook imported.', flush=True)
+        except (OSError, ValueError) as error:
+            parser.exit(1, f'{error}\n')
+    with ThreadingHTTPServer((args.host, args.port), Handler) as server:
+        server.store = store
+        server.zone = zone
+        server.allowed_hosts = {value.strip().lower() for value in os.getenv(
+            'FINCOM_ALLOWED_HOSTS', '127.0.0.1,localhost,[::1]').split(',') if value.strip()}
+        server.allowed_hosts = {value.strip('[]') for value in server.allowed_hosts}
+        print(f'FinCom is listening on port {server.server_port}.', flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            sys.exit(0)
+
+
+if __name__ == '__main__':
+    main()

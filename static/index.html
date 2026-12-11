@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1b2944">
+  <title>FinCom · Financial Command Center</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <aside class="sidebar">
+    <a class="brand" href="#overview" aria-label="FinCom overview">
+      <img src="/favicon.svg" width="40" height="40" alt="">
+      <span><strong>FinCom</strong><small>Financial Command Center</small></span>
+    </a>
+    <nav id="nav" aria-label="Main navigation"></nav>
+    <div class="sidebar-foot"><span class="local-dot"></span> Local workspace</div>
+  </aside>
+  <div class="workspace">
+    <header class="topbar">
+      <div id="breadcrumb"></div>
+      <div class="topbar-tools"><time id="today"></time><div id="theme-toggle"></div></div>
+    </header>
+    <main id="main" tabindex="-1"><div class="loading">Loading FinCom…</div></main>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

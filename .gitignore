@@ -1,0 +1,10 @@
+*.xlsx
+*.pdf
+/data/
+/.env
+__pycache__/
+.DS_Store
+*.sqlite3
+*.sqlite3-*
+fincom-backup-*.json
+fincom-before-restore-*.json
