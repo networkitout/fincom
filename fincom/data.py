@@ -467,6 +467,7 @@ def save_item(state, payload):
         if any(item[key] != updated[key] for key in ('planned_on', 'due_on', 'planned', 'minimum', 'source_status')):
             item.pop('verified_on', None)
         if any(item[key] != updated[key] for key in ('planned', 'minimum')):
+            item.pop('skipped_on', None)
             for event in item['payments']:
                 event.pop('settles', None)
         item.pop('quick_snapshot', None)
@@ -526,11 +527,12 @@ def log_payment(state, payload, today, quick=False, settles=False):
         event['quick'] = True
     if settles:
         event['settles'] = True
+    item.pop('skipped_on', None)
     item['payments'].append(event)
 
 
 def quick_item(state, payload, today):
-    request = choice(payload.get('operation'), ('verify', 'unverify', 'paid', 'undo-paid'), 'row action')
+    request = choice(payload.get('operation'), ('verify', 'unverify', 'paid', 'undo-paid', 'skip', 'unskip'), 'row action')
     identifier = payload.get('id')
     created = not any(item['id'] == identifier for item in state['items'])
     item = get_item(state, identifier, generated_status='Estimate')
@@ -550,12 +552,21 @@ def quick_item(state, payload, today):
         if not item.pop('verified_on', None):
             raise ValueError('This item has no verification to undo.')
     elif request == 'paid':
-        if row['settled'] and not row['assumed']:
+        if row['settled'] and not row['assumed'] and not row['skipped']:
             raise ValueError('This item is already marked paid. Open Details to log another payment.')
         amount = integer(payload.get('amount'), 'payment amount', minimum=1, optional=False)
         covers_minimum = row['paid'] + amount >= (item['minimum'] or 0)
         log_payment(state, {'id': identifier, 'amount': amount, 'date': payload.get('date') or today.isoformat()},
                     today, quick=True, settles=covers_minimum and not item.get('expense'))
+    elif request == 'skip':
+        if item.get('expense'):
+            raise ValueError('Choose Done spending to release an expense budget.')
+        if row['settled']:
+            raise ValueError('This item is already settled.')
+        item['skipped_on'] = today.isoformat()
+    elif request == 'unskip':
+        if not item.pop('skipped_on', None):
+            raise ValueError('This item has no skip to undo.')
     else:
         event = item['payments'][-1] if item['payments'] else {}
         if not event.get('quick') or event['id'] != payload.get('payment_id'):
@@ -589,7 +600,8 @@ def answer_budget_offer(state, payload, today):
 
 
 def drop_unused_quick_item(state, item):
-    if item.get('quick_snapshot') and not item.get('plan_removed') and item['bill_id'] and not item['payments'] and not item.get('verified_on'):
+    changed = item.get('plan_removed') or item['payments'] or item.get('verified_on') or item.get('skipped_on')
+    if item.get('quick_snapshot') and item['bill_id'] and not changed:
         state['items'].remove(item)
 
 

@@ -218,7 +218,7 @@ function overview() {
       </section>
       <section class="panel bill-panel">
         ${panelHead(counts.expenses ? 'Bills and expenses' : 'Bills', 'Type what you paid and press Enter. Click a date or amount to change it.',
-          `<div class="actions">${[['all', 'All'], ['todo', 'To pay'], ['paid', counts.expenses ? 'Completed' : 'Paid'],
+          `<div class="actions">${[['all', 'All'], ['todo', 'To pay'], ['paid', 'Completed'],
              ...(counts.expenses ? [['expenses', 'Expenses']] : []), ['other', 'Other funding']]
             .map(([key, title]) => filterButton(`${title} ${counts[key]}`, 'filter', key, filter)).join('')}
             ${period.index !== dashboard.upcoming_index ? button('Upcoming payday', 'period', {id: dashboard.upcoming_index, style: 'link small'}) : ''}</div>`)}
@@ -1391,7 +1391,7 @@ function queueQuickItem(control) {
   const {id, operation, paymentId} = control.dataset;
   const payload = {id, operation, payment_id: paymentId};
   const message = {verify: 'Plan verified.', unverify: 'Verification undone.',
-    'undo-paid': 'Payment undone.'}[operation];
+    'undo-paid': 'Payment undone.', unskip: 'Skip undone.'}[operation];
   queueRowAction(control, 'quick-item', payload, message);
 }
 

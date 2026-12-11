@@ -16,6 +16,7 @@ const billColumns = {
 };
 const payDrafts = new Map();
 const justPaid = new Set();
+const payAnyway = new Set();
 let payDate = null;
 let largeAmount = null;
 let editing = null;
@@ -155,7 +156,8 @@ function sortedBills(rows) {
 }
 
 function payBar(ownItems) {
-  const bills = ownItems.filter(row => !row.expense && (row.settled || needsPayment(row)));
+  const bills = ownItems.filter(row => !row.expense && !row.skipped && (row.settled || needsPayment(row)));
+  const skipped = ownItems.filter(row => row.skipped).length;
   const paid = bills.filter(row => row.settled);
   const spent = bills.reduce((sum, row) => sum + row.paid + row.assumed, 0);
   const left = bills.reduce((sum, row) => sum + row.remaining, 0);
@@ -163,7 +165,7 @@ function payBar(ownItems) {
   const last = billLayout.order.length - 1;
   return `<div class="paybar${done ? ' done' : ''}">
     <div class="pay-progress">
-      <div><strong>${!bills.length ? 'No bills to pay' : done ? `All ${bills.length} bills paid` : `${paid.length} of ${bills.length} bills paid`}</strong>
+      <div><strong>${!bills.length ? 'No bills to pay' : done ? `All ${bills.length} bills paid` : `${paid.length} of ${bills.length} bills paid`}${skipped ? `<small> · ${skipped} skipped</small>` : ''}</strong>
         <span class="money">${money(spent)} paid · ${money(left)} to go</span></div>
       <progress max="${Math.max(1, bills.length)}" value="${paid.length}" aria-label="Bills paid"></progress>
     </div>
@@ -217,7 +219,7 @@ function billRow(row, shown) {
     details: () => button(row.settled ? 'View' : 'Details', 'payment', {id: row.id, style: 'small',
       title: `${row.settled ? 'View' : 'Open'} ${row.name} payment details`}),
   };
-  const state = row.settled ? (row.assumed ? 'is-assumed' : 'is-paid') : row.paid ? 'is-partial' : '';
+  const state = row.settled ? (row.skipped ? 'is-skipped' : row.assumed ? 'is-assumed' : 'is-paid') : row.paid ? 'is-partial' : '';
   return `<tr class="${state}">${shown.map(key => {
     const {title, numeric} = billColumns[key];
     return `<td class="col-${key}${numeric ? ' numeric money' : ''}" data-label="${title}">${cells[key]()}</td>`;
@@ -244,7 +246,15 @@ function payCell(row) {
   const pending = quickPending.has(row.id) ? ' disabled' : '';
   const undo = last?.quick ? quickItemButton(row, 'undo-paid', 'Undo', 'left', {paymentId: last.id}) : '';
   if (row.plan_removed) return `<strong class="money">${money(row.paid)}</strong>`;
-  if (row.settled) {
+  if (row.skipped && !payAnyway.has(row.id)) {
+    const when = row.skipped === 'manual' ? dateLabel(row.skipped_on) : 'Nothing due';
+    const undoSkip = row.skipped === 'manual' ? quickItemButton(row, 'unskip', 'Undo', 'left') :
+      `<button type="button" class="button link small" data-command="pay-anyway" data-id="${h(row.id)}"
+        aria-label="${h(`Pay ${row.name} anyway`)}"${pending}>Pay anyway</button>`;
+    return `<div class="paid-cell"><span class="stamp skipped${justPaid.has(row.id) ? ' fresh' : ''}"><b>Skipped</b><small>${when}</small></span>
+      <div><strong class="money">${money(row.paid)}</strong>${undoSkip}</div></div>`;
+  }
+  if (row.settled && !row.skipped) {
     const word = row.expense_closed ? 'Closed' : row.assumed ? 'Autopay' : row.expense ? 'Spent' : 'Paid';
     const when = last?.date ?? (row.assumed ? row.due_on || row.planned_on : null);
     return `<div class="paid-cell"><span class="stamp${justPaid.has(row.id) ? ' fresh' : ''}${row.assumed ? ' assumed' : ''}">
@@ -260,6 +270,8 @@ function payCell(row) {
         aria-label="${h(`Amount ${row.expense ? 'spent on' : 'paid for'} ${row.name}`)}"></span>
       <button type="submit" class="button small pay-button" data-key="${h(`mark:${row.id}`)}"
         aria-label="${h(row.expense ? `Log spending on ${row.name}` : `Mark ${row.name} paid`)}"${pending}>${icon('check')}${row.expense ? 'Log' : 'Mark paid'}</button>
+      ${row.expense || row.skipped ? '' : `<button type="button" class="button link small skip-button" data-command="skip-bill" data-id="${h(row.id)}"
+        title="Nothing to pay this time" aria-label="${h(`Skip ${row.name}`)}"${pending}>Skip</button>`}
     </form>
     ${row.paid || row.expense ? `<div class="pay-note">${row.paid ? `<span>${money(row.paid)} ${row.expense ? 'spent' : 'paid'} so far</span>${undo}` : ''}
       ${row.expense ? `<button type="button" class="button link small" data-command="close-expense" data-id="${h(row.id)}"
@@ -319,8 +331,9 @@ function payBill(payForm) {
   const control = payForm.querySelector('button');
   if (!row || quickPending.has(id)) return;
   const amount = parseCents(input.value);
-  if (!(amount > 0)) {
-    input.setCustomValidity('Enter an amount, such as 85.00.');
+  const skipping = amount === 0 && !row.expense;
+  if (!(amount > 0 || skipping)) {
+    input.setCustomValidity(row.expense ? 'Enter an amount, such as 85.00.' : 'Enter an amount, or 0 to skip this bill.');
     input.reportValidity();
     return;
   }
@@ -345,7 +358,27 @@ function payBill(payForm) {
   const next = inputs.slice(inputs.indexOf(input) + 1).find(other => !getItem(other.form.dataset.pay)?.expense);
   if (payForm.contains(document.activeElement)) next?.focus({preventScroll: document.activeElement !== input});
 
+  if (skipping) {
+    skipBill(row, control);
+    return;
+  }
   queueRowAction(control, 'quick-item', {id, operation: 'paid', amount, date: payDate ?? view.today}, message, () => {
+    payDrafts.delete(id);
+    payAnyway.delete(id);
+    justPaid.add(id);
+  });
+}
+
+function skipBill(row, control) {
+  const {id} = row;
+  if (row.skipped) {
+    payDrafts.delete(id);
+    payAnyway.delete(id);
+    draw();
+    return;
+  }
+  const due = row.remaining_min > 0 ? ` Its ${money(row.remaining_min)} minimum won’t be budgeted.` : '';
+  queueRowAction(control, 'quick-item', {id, operation: 'skip'}, `${row.name} skipped.${due}`, () => {
     payDrafts.delete(id);
     justPaid.add(id);
   });
@@ -401,6 +434,16 @@ function billPayCommand(control) {
   const {command, id, field, step} = control.dataset;
   switch (command) {
     case 'edit-cell': startEdit(id, field); return true;
+    case 'skip-bill': {
+      const row = getItem(id);
+      if (row) skipBill(row, control);
+      return true;
+    }
+    case 'pay-anyway':
+      payAnyway.add(id);
+      draw();
+      main.querySelector(`[data-key="${CSS.escape(`pay:${id}`)}"]`)?.focus();
+      return true;
     case 'sort-bills': sortBills(id); return true;
     case 'move-column': moveColumn(id, Number(step)); return true;
     case 'reset-columns':

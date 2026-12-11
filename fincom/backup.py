@@ -184,6 +184,7 @@ def check_workspace(state):
             raise ValueError
         flag(row.get('quick_snapshot', False))
         optional_day(row.get('verified_on'))
+        optional_day(row.get('skipped_on'))
         for payment in row['payments']:
             flag(payment.get('quick', False))
             flag(payment.get('settles', False))

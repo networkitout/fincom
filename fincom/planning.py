@@ -76,7 +76,35 @@ def scheduled_date(item):
     return item['planned_on']
 
 
+ZERO_BALANCE_DAYS = 31
+
+
+def linked_balances(state):
+    return {debt['bill_id']: latest_balance(debt) for debt in state['debts'] if debt['bill_id']}
+
+
+def nothing_due(row, balances):
+    """Whether a bill can be skipped: its plan is $0, or the linked account was recently at zero.
+
+    A zero balance covers due dates up to a month after it was recorded, so an old one never hides a new bill. A $0 plan
+    on an account that owes money is left open.
+    """
+    if row.get('expense'):
+        return False
+    balance = balances.get(row['bill_id'], {})
+    owed = balance.get('amount')
+    if owed is not None and owed > 0:
+        return False
+    if owed is not None:
+        covered = date.fromisoformat(balance['date']) + timedelta(days=ZERO_BALANCE_DAYS)
+        if (row['due_on'] or row['planned_on']) <= covered.isoformat():
+            return True
+    amounts = [row['planned'], row['minimum']]
+    return any(amount is not None for amount in amounts) and not any(amounts)
+
+
 def saved_payment_rows(state, bills):
+    balances = linked_balances(state)
     duplicates = Counter((item['bill_id'], item['due_on']) for item in state['items']
                          if item['bill_id'] and item['due_on'] and not item.get('plan_removed'))
     for item in state['items']:
@@ -86,6 +114,7 @@ def saved_payment_rows(state, bills):
                'category': bill['category'] if bill else item['category'],
                'autopay': bill['autopay'] if bill else 'unknown',
                'expense': item.get('expense', bool(bill and bill.get('expense'))),
+               'nothing_due': nothing_due(item, balances),
                'duplicate': not item.get('plan_removed') and duplicates[item['bill_id'], item['due_on']] > 1}
 
 
@@ -106,6 +135,7 @@ def covered_cycles(items, bills):
 
 def generated_payment_rows(state, bills, start, end):
     settings = state['settings']
+    balances = linked_balances(state)
     covered = covered_cycles(state['items'], bills)
     for bill in bills.values():
         if not bill['active']:
@@ -118,7 +148,7 @@ def generated_payment_rows(state, bills, start, end):
                 candidate = month_day(scheduled, bill['planned_day'])
                 floor = payday(settings, period_index(settings, scheduled))
                 planned = max(floor, min(candidate, scheduled)) if bill['scope'] == 'paycheck' else candidate
-            yield {
+            row = {
                 'id': f"{bill['id']}@{cycle}", 'bill_id': bill['id'], 'name': bill['name'],
                 'category': bill['category'], 'scope': bill['scope'], 'autopay': bill['autopay'],
                 'due_on': scheduled.isoformat() if bill['due_day'] else None,
@@ -127,6 +157,7 @@ def generated_payment_rows(state, bills, start, end):
                 'notes': '', 'payments': [], 'covers_cycle': True, 'duplicate': False,
                 'expense': bill.get('expense', False),
             }
+            yield {**row, 'nothing_due': nothing_due(row, balances)}
 
 
 def schedule(state, start, end):
@@ -141,7 +172,7 @@ def schedule(state, start, end):
 def decorate(row, today):
     paid = sum(payment['amount'] for payment in row['payments'])
     if row.get('plan_removed'):
-        return {**row, 'paid': paid, 'assumed': 0, 'remaining': 0, 'remaining_min': None,
+        return {**row, 'paid': paid, 'assumed': 0, 'skipped': None, 'remaining': 0, 'remaining_min': None,
                 'plan_gap': 0, 'status': 'Plan removed', 'settled': True, 'needs_review': False}
     target = max(row['planned'] or 0, row['minimum'] or 0)
     closed = row.get('expense_closed', False)
@@ -151,21 +182,30 @@ def decorate(row, today):
     flagged = row['source_status'] in {'Needs verification', 'Unconfirmed'}
     draft = row['source_status'] == 'Draft'
     blocked = bool(source_gap or row['duplicate'] or missing_amount)
+    skipped = None
+    if row.get('skipped_on'):
+        skipped = 'manual'
+    elif row.get('nothing_due') and not row['payments'] and not closed:
+        skipped = 'auto'
     # An autopay bill with nothing logged is assumed to have drafted its planned amount once its date passes.
     # Flagging the plan (Needs verification) in Details turns the assumption off.
-    autopaid = (row.get('autopay') == 'yes' and not row['payments'] and not closed and not row.get('expense')
+    autopaid = (row.get('autopay') == 'yes' and not row['payments'] and not closed and not skipped and not row.get('expense')
                 and target > 0 and not blocked and (verified or not (flagged or draft))
                 and (row['due_on'] or row['planned_on']) < today.isoformat())
     assumed = target if autopaid else 0
     remaining_min = max(0, row['minimum'] - paid - assumed) if row['minimum'] is not None else None
+    if skipped and remaining_min:
+        remaining_min = 0
     # Marking a bill paid from its row accepts a smaller amount than planned, as long as it covers the minimum.
     marked_paid = any(payment.get('settles') for payment in row['payments']) and paid >= (row['minimum'] or 0)
-    settled = closed or autopaid or marked_paid or (bool(row['payments']) and paid >= target)
+    settled = closed or bool(skipped) or autopaid or marked_paid or (bool(row['payments']) and paid >= target)
     remaining = 0 if settled else max(0, target - paid)
     past_due = bool(row['due_on'] and row['due_on'] < today.isoformat() and remaining_min)
     can_verify = not settled and not blocked and not row.get('expense')
     if closed:
         status = 'Closed'
+    elif skipped:
+        status = 'Skipped' if skipped == 'manual' else 'No payment due'
     elif autopaid:
         status = 'Autopay assumed'
     elif settled:
@@ -184,7 +224,7 @@ def decorate(row, today):
         status = 'No payment planned'
     else:
         status = row['source_status']
-    return {**row, 'paid': paid, 'assumed': assumed, 'remaining': remaining, 'remaining_min': remaining_min,
+    return {**row, 'paid': paid, 'assumed': assumed, 'skipped': skipped, 'remaining': remaining, 'remaining_min': remaining_min,
             'plan_gap': source_gap, 'status': status, 'settled': settled,
             'needs_review': not settled and (blocked or past_due or ((flagged or draft) and not verified)),
             'can_verify': can_verify}
@@ -196,7 +236,7 @@ OFFER_DAYS = 14
 def budget_offer(state, row, today):
     """The amount to budget from now on, when a recurring item was just paid a different amount than planned."""
     bill = next((bill for bill in state['bills'] if bill['id'] == row['bill_id'] and bill['active']), None)
-    if not bill or not row['payments'] or not row['settled'] or row['duplicate'] or row.get('plan_removed'):
+    if not bill or not row['payments'] or not row['settled'] or row['skipped'] or row['duplicate'] or row.get('plan_removed'):
         return None
     last = row['payments'][-1]
     if last.get('keep_budget') or last['date'] < (today - timedelta(days=OFFER_DAYS)).isoformat():
