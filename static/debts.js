@@ -8,12 +8,12 @@ const promoStatuses = {unverified: 'Unverified', confirmed: 'Confirmed', closed:
 addTable('debts', {
   storage: 'fincom-debt-columns',
   columns: {
-    debt: {title: 'Debt', weight: 23, least: 120, locked: true, role: 'name'},
-    asOf: {title: 'As of', weight: 10, least: 62},
+    debt: {title: 'Debt', weight: 25, least: 120, locked: true, role: 'name'},
+    balance: {title: 'Balance', weight: 15, least: 92, numeric: true, locked: true},
+    asOf: {title: 'As of', weight: 12, least: 66},
     minimum: {title: 'Minimum', weight: 12, least: 72, numeric: true},
     regular: {title: 'Regular payment', weight: 12, least: 72, numeric: true, hidden: true},
-    apr: {title: 'APR', weight: 10, least: 66, numeric: true},
-    balance: {title: 'Balance', weight: 31, least: 150, locked: true, role: 'amount'},
+    apr: {title: 'APR', weight: 11, least: 66, numeric: true},
     promos: {title: 'Promos', weight: 10, least: 66},
     details: {title: 'Details', weight: 11, least: 84, role: 'action'},
   },
@@ -43,12 +43,14 @@ addTable('promos', {
 
 editors.debt = {
   fields: {
+    balance: {label: 'balance', type: 'balance', confirms: true},
     minimum: {label: 'minimum', type: 'money'}, regular: {label: 'regular payment', type: 'money'}, apr: {label: 'APR', type: 'rate'},
   },
   find: id => getDebt(id),
-  value: (row, field) => field === 'minimum' ? debtMinimum(row) : row[field],
-  save: (row, field, value, control) => queueRowAction(control, 'quick-edit', {kind: 'debt', id: row.id, field, value},
-    `${row.name} ${editors.debt.fields[field].label} saved.${field === 'apr' && value != null ? ' Confirm it against your statement.' : ''}`),
+  value: (row, field) => field === 'balance' ? latest(row).amount : field === 'minimum' ? debtMinimum(row) : row[field],
+  save: (row, field, value, control) => field === 'balance' ? saveBalance(row, value, control) :
+    queueRowAction(control, 'quick-edit', {kind: 'debt', id: row.id, field, value},
+      `${row.name} ${editors.debt.fields[field].label} saved.${field === 'apr' && value != null ? ' Confirm it against your statement.' : ''}`),
 };
 
 editors.promo = {
@@ -61,8 +63,6 @@ editors.promo = {
   save: (row, field, value, control) => queueRowAction(control, 'quick-edit',
     {kind: 'promo', id: row.id, debt_id: row.debt_id, field, value}, `${row.name} ${editors.promo.fields[field].label} saved.`),
 };
-
-amountForms.balance = {save: saveBalance};
 
 const debtMinimum = debt => debt.bill_id ? getBill(debt.bill_id)?.minimum ?? null : debt.minimum;
 const openPromos = debt => debt.promos.filter(promo => promo.status !== 'closed');
@@ -93,7 +93,7 @@ function debtPage() {
         <div><span>Balance reduction across comparable cards</span><strong>${debt.comparable ? money(debt.change) : '—'}</strong></div>
       </div>
       <section class="panel table-panel section">
-        ${panelHead('Accounts', 'Type a new balance and press Enter. Press Enter alone if it hasn’t changed.',
+        ${panelHead('Accounts', 'Click a value to change it. If a balance hasn’t changed, click it and press Enter.',
           `<div class="actions">${[['active', 'Active'], ['update', 'To update'], ['cards', 'Credit cards'], ['all', 'All']]
             .map(([key, title]) => filterButton(`${title} ${groups[key].length}`, 'debt-filter', key, debtFilter)).join('')}</div>`)}
         ${statusBar({
@@ -109,67 +109,38 @@ function debtPage() {
 
 function debtRow(row) {
   const point = latest(row);
-  const saved = row.active && balanceOn(row);
   const edit = (field, text) => row.active ? editCell('debt', row, field, text) : text;
   const confirm = row.active && row.apr != null && !row.apr_verified ? `<button type="button" class="button link small" data-command="confirm-apr"
     data-id="${h(row.id)}" title="Mark this APR as checked against your statement" aria-label="${h(`Confirm ${row.name} APR`)}"${
     quickPending.has(row.id) ? ' disabled' : ''}>Confirm</button>` : '';
   return {
-    state: !row.active ? 'is-muted' : saved && !reopened.has(`balance:${row.id}`) ? 'is-done' : '',
+    state: row.active ? '' : 'is-muted',
     cells: {
       debt: () => accountCell(row.name, row.active ? kindNames[row.kind] : `${kindNames[row.kind]} · Archived`, row.id, 'debt'),
+      balance: () => row.active ? edit('balance', point.amount == null ? null : money(point.amount)) : balanceLabel(point.amount),
       asOf: () => point.date ? dateLabel(point.date) + (row.active && !balanceCurrent(row) ? '<div class="meta">Needs update</div>' : '') : '—',
       minimum: () => edit('minimum', money(debtMinimum(row))),
       regular: () => edit('regular', money(row.regular)),
       apr: () => edit('apr', apr(row.apr)) + confirm,
-      balance: () => row.active ? balanceCell(row, saved) : `<strong class="money">${balanceLabel(point.amount)}</strong>`,
       promos: () => String(openPromos(row).length || '—'),
       details: () => button('Details', 'debt', {id: row.id, style: 'small', title: `Open ${row.name} details`}),
     },
   };
 }
 
-// The balance recorded on the chosen date, if there is one.
-const balanceOn = debt => debt.history.find(point => point.date === recordDate('balance') && point.amount != null);
-
-function balanceCell(row, saved) {
-  const key = `balance:${row.id}`;
-  if (saved && !reopened.has(key)) {
-    const before = row.history.filter(point => point.date < saved.date && point.amount != null)
-      .sort((a, b) => b.date.localeCompare(a.date))[0];
-    const change = before ? saved.amount - before.amount : 0;
-    return stampCell(key, {
-      word: 'Updated', when: dateLabel(saved.date), style: 'saved', amount: saved.amount,
-      note: change ? `${change < 0 ? 'Down' : 'Up'} ${money(Math.abs(change))}` : before ? 'No change' : '',
-      actions: `<button type="button" class="button link small" data-command="reopen" data-id="${h(key)}"
-        aria-label="${h(`Change ${row.name} balance`)}"${quickPending.has(row.id) ? ' disabled' : ''}>Change</button>`,
-    });
-  }
-  return amountForm('balance', row, {
-    suggested: (saved || latest(row)).amount, label: `${row.name} balance`, submit: 'Save', submitLabel: `Save ${row.name} balance`,
-  });
-}
-
-function saveBalance(form, input, control) {
-  const {id} = form.dataset;
-  const row = getDebt(id);
-  if (!row) return;
-  const amount = parseSignedCents(input.value);
-  if (amount == null || Number.isNaN(amount)) {
-    refuseAmount(input, 'Enter a balance, such as 1250.00, or 0 if it’s paid off.');
+// An unchanged balance is only worth saving when it moves the account's date forward.
+function saveBalance(row, amount, control) {
+  const {amount: before, date: last} = latest(row);
+  const date = recordDate('balance');
+  if (amount == null) {
+    if (before != null) notify(entryTypes.balance.help);
     return;
   }
-  const before = latest(row).amount;
-  if (!confirmLarge(input, amount, before > 0 && amount > 5 * before && amount - before > 100000,
-    `${money(amount)} is far above the last balance of ${money(before)} for ${row.name}. Save it again to confirm.`)) return;
-  focusNextAmount(form, input);
-  const date = recordDate('balance');
-  const key = `balance:${id}`;
-  queueRowAction(control, 'balance', {id, amount, date}, `${row.name}: ${money(amount)} as of ${dateLabel(date)}.`, () => {
-    drafts.delete(key);
-    reopened.delete(key);
-    justSaved.add(key);
-  });
+  if (amount === before && last >= date) return;
+  const change = before == null ? 0 : amount - before;
+  const note = last > date ? ` The latest is still ${money(before)} from ${dateLabel(last)}.` :
+    change ? ` ${change < 0 ? 'Down' : 'Up'} ${money(Math.abs(change))}.` : '';
+  queueRowAction(control, 'balance', {id: row.id, amount, date}, `${row.name}: ${money(amount)} as of ${dateLabel(date)}.${note}`);
 }
 
 // Promotional offers --------------------------------------------------------------------------------------------------

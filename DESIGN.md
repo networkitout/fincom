@@ -43,7 +43,7 @@ Register each table once with `addTable(name, {storage, columns, sorts})`.
 
 - The **first** column must name the row, be locked, and have the role `name`. Build it with `accountCell()`. Clicking the name opens the row's dialog.
 - The **last** column must be a **Details** button with the role `action`.
-- A column with an amount box must be locked and have the role `amount`. One per table.
+- A column with an amount box must be locked and have the role `amount`. One per table, and only where the next section allows one.
 - Money columns must set `numeric: true`.
 - Every column except Details must have a sort.
 - People can show, hide, move, and resize columns. Add `columnMenu(name)` to the status bar, and never rename a `storage` key, because that loses their layout.
@@ -79,32 +79,33 @@ Progress must be something people can finish. Leave out rows that need nothing, 
 
 ## Entering values
 
-There are three ways to enter something. Choose by how often it happens.
+There are three ways to enter something. **Click to edit is the default.**
 
 | Use | For | Built with |
 | --- | --- | --- |
-| **Amount box** | The one number this page exists to collect | `amountForm()` |
-| **Click to edit** | Any other single value on the row | `editCell()` |
+| **Click to edit** | Any value on a row, including balances | `editCell()` |
+| **Amount box** | Recording something that just happened, such as a payment. Only Overview has one | `amountForm()` |
 | **Dialog** | Adding a record, notes, and rarely changed settings | `openDialog()` and `form()` |
 
-A dialog must never be the only way to change a value that's already shown in a working table.
+A dialog must never be the only way to change a value that's already shown in a working table. An amount box must never be used for a stored value, such as a balance or a budget, because it looks out of place beside values that are clicked to edit.
 
 ### Amount box
 
-- Always visible on unfinished rows. Fill it with the likely answer: what's left to pay, or the last balance.
+- Always visible on unfinished rows. Fill it with the likely answer, such as what's left to pay.
 - Focusing it selects the text, so typing replaces it.
-- The button says what happens: **Mark paid**, **Save**, **Log**. It turns primary while the box has focus.
+- The button says what happens: **Mark paid** or **Log**. It turns primary while the box has focus.
 - Enter saves and moves to the next box. Up and down arrows move between boxes. Escape restores the suggestion.
-- Zero must mean something sensible. It skips a bill, and it's a paid-off balance for a debt.
+- Zero must mean something sensible. It skips a bill.
 - An amount that looks like a slip asks for a second Enter. Use `confirmLarge()`.
 - After saving, replace the box with a stamp. Keep what people typed if the save fails.
 
 ### Click to edit
 
 - Looks like plain text until pointed at or focused, then gets a dashed outline.
-- Types: `money`, `rate`, `day`, `date`, and `choice`. Add a type to `entryTypes` rather than parsing in a page.
+- Types: `money`, `balance` (can be negative), `rate`, `day`, `date`, and `choice`. Add a type to `entryTypes` rather than parsing in a page.
 - Enter or clicking away saves. Escape cancels. A choice or calendar opens by itself, and picking a choice saves.
-- Focus returns to the value afterward.
+- Focus returns to the value afterward. Up and down arrows move to the same column in the next row.
+- If confirming an unchanged value means something, such as a balance that's still right today, set `confirms: true`. Enter then saves it, and clicking away doesn't.
 - When a record needs a value to work, pass `null` to show an amber **Add**. Show "—" for a value that's just empty.
 - Finished and archived rows show plain text.
 
@@ -119,7 +120,6 @@ When saved values carry a date, put one `recordDateField()` in the status bar in
 | Style | Word | Look | Way back |
 | --- | --- | --- | --- |
 | (none) | Paid, Spent, Closed | Large, green, double outline | Undo or Reopen |
-| `saved` | Updated | Green, single outline | Change |
 | `assumed` | Autopay | Small, green, dashed outline | Details |
 | `skipped` | Skipped | Gray, single outline | Undo or Pay anyway |
 
@@ -203,7 +203,7 @@ Numbers that line up use `.money`, which makes digits the same width.
 5. Add server checks and tests for anything new it saves.
 6. Run `python3 -m unittest discover -s tests`. Then try it with the keyboard alone, at all three widths, in both themes.
 
-`static/directory.js` is the smallest example, and `static/debts.js` shows an amount box and two tables.
+`static/directory.js` is the smallest example, `static/debts.js` has two tables, and `static/billpay.js` has an amount box.
 
 ## Not yet converted
 

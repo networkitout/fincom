@@ -625,7 +625,6 @@ dialog .callout { margin-bottom: 0; }
 .data-table tr.is-partial td:first-child { box-shadow: inset 4px 0 var(--amber); }
 .stamp-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
 .stamp-cell > div { display: grid; justify-items: start; }
-.stamp-notes { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); }
 .budget-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 5px; }
 .budget-offer .button { min-height: 27px; padding-inline: 7px; font-size: var(--text-xs); }
 .budget-offer .button.link { padding-inline: 2px; color: var(--muted); }
@@ -639,8 +638,6 @@ dialog .callout { margin-bottom: 0; }
 .stamp small { font-size: 9px; font-weight: 700; letter-spacing: .1em; }
 .stamp.assumed { border-style: dashed; border-width: 2px; }
 .stamp.assumed b { font-size: var(--text-md); }
-.stamp.saved { border-style: solid; border-width: 2px; }
-.stamp.saved b { font-size: 14px; letter-spacing: .1em; margin-right: -.1em; }
 .stamp.skipped { border-style: solid; border-width: 2px; color: var(--muted); border-color: var(--muted); }
 .stamp.skipped b { font-size: 14px; letter-spacing: .1em; margin-right: -.1em; }
 .data-table tr.is-muted :is(.account-cell, .account-name, .money, .cell-field) { color: var(--muted); }
@@ -661,14 +658,9 @@ dialog .callout { margin-bottom: 0; }
   .overview-grid .cash-chart { grid-template-rows: repeat(3, auto); grid-auto-flow: column; grid-auto-columns: 1fr; column-gap: 24px; }
 }
 @container table-panel (min-width: 701px) {
-  .stamp-cell:has(.saved) { flex-wrap: nowrap; gap: var(--space-2); }
   .data-table .numeric + :not(.numeric) { padding-left: var(--space-4); }
 }
 @container table-panel (max-width: 880px) { .amount-button svg { display: none; } .amount-form { gap: 5px; } .amount-input { flex-basis: 72px; } }
-@container table-panel (min-width: 701px) and (max-width: 880px) {
-  .stamp.saved { padding-inline: 5px; margin-inline: 0; }
-  .stamp.saved b { font-size: var(--text-sm); }
-}
 @container table-panel (max-width: 700px) {
   .data-table, .data-table tbody { display: block; }
   .data-table colgroup { display: none; }

@@ -224,10 +224,10 @@ function amountForm(kind, row, {suggested, label, submit, submitLabel, extra = '
         aria-label="${h(submitLabel)}"${quickPending.has(row.id) ? ' disabled' : ''}>${icon('check')}${h(submit)}</button>${extra}</form>`;
 }
 
-// style: '' for done, 'assumed', 'skipped', or 'saved'. actions is HTML for links beside the stamp.
-function stampCell(key, {word, when = '', style = '', amount, actions = '', note = ''}) {
+// style: '' for done, 'assumed', or 'skipped'. actions is HTML for links beside the stamp.
+function stampCell(key, {word, when = '', style = '', amount, actions = ''}) {
   return `<div class="stamp-cell"><span class="stamp ${style}${justSaved.has(key) ? ' fresh' : ''}"><b>${h(word)}</b>${when ? `<small>${h(when)}</small>` : ''}</span>
-    <div><strong class="money">${money(amount)}</strong><div class="stamp-notes">${note ? `<span class="meta">${h(note)}</span>` : ''}${actions}</div></div></div>`;
+    <div><strong class="money">${money(amount)}</strong>${actions}</div></div>`;
 }
 
 const amountInputs = () => [...main.querySelectorAll('[data-amount-input]')];
@@ -268,6 +268,9 @@ const entryTypes = {
   date: {input: 'type="date"', show: value => value ?? '', read: text => text || null},
   money: {input: 'type="text" inputmode="decimal"', show: value => value == null ? '' : centsText(value), read: parseCents,
     help: 'Enter an amount, such as 85.00.'},
+  // A balance can be negative, which means the account has a credit.
+  balance: {input: 'type="text" inputmode="text"', show: value => value == null ? '' : centsText(value), read: parseSignedCents,
+    help: 'Enter a balance, such as 1250.00, or 0 if it’s paid off.'},
   rate: {input: 'type="text" inputmode="decimal"', show: value => value == null ? '' : centsText(value),
     read: text => parseCents(text.replace('%', '')), help: 'Enter a rate, such as 24.99.'},
   day: {input: 'type="text" inputmode="numeric"', show: value => value == null ? '' : String(value),
@@ -321,7 +324,8 @@ function endEdit(save, refocus) {
   if (workPages.includes(page)) draw();
   if (refocus) editedCell(cell)?.focus();
   const row = editor.find(id);
-  if (!save || !row || value === before) return;
+  // Pressing Enter on an unchanged value confirms it, for fields where that means something.
+  if (!save || !row || (value === before && !(refocus && editor.fields[field].confirms))) return;
   const type = entryTypes[editor.fields[field].type];
   const entry = type.read(value);
   if (Number.isNaN(entry)) {
@@ -455,10 +459,6 @@ document.addEventListener('focusout', event => {
   if (input.matches('[data-edit-input]')) setTimeout(() => {
     if (editing && !document.activeElement?.matches('[data-edit-input]')) endEdit(true, false);
   });
-  // Redrawing while a date is being typed would lose its place, so wait until the person leaves it.
-  if (input.matches('[data-record-date]') && input.value !== input.defaultValue) setTimeout(() => {
-    if (input.isConnected && input.validity.valid && workPages.includes(page)) draw();
-  });
 });
 document.addEventListener('keydown', event => {
   const target = event.target;
@@ -469,6 +469,14 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     const inputs = amountInputs();
     inputs[inputs.indexOf(target) + (event.key === 'ArrowDown' ? 1 : -1)]?.focus();
+  } else if (target.matches('.cell-edit') && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+    // Move to the same column in the next row that can be edited.
+    event.preventDefault();
+    const index = target.closest('td').cellIndex;
+    const step = event.key === 'ArrowDown' ? 'nextElementSibling' : 'previousElementSibling';
+    let row = target.closest('tr')[step];
+    while (row && !row.cells[index].querySelector('.cell-edit')) row = row[step];
+    row?.cells[index].querySelector('.cell-edit').focus();
   } else if (target.matches('[data-amount-input]') && event.key === 'Escape') {
     const key = inputKey(target);
     drafts.delete(key);
