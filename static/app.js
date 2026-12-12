@@ -650,7 +650,7 @@ function settingsPage() {
           <div class="panel-body stack">${imported ?
             `<p class="subtext">Snapshot from ${dateLabel(imported.snapshot, true)}. Imported ${imported.bills} bills,
               ${imported.debts} tracked debts, ${imported.items} scheduled entries, and ${imported.reviews} follow-ups.</p>` :
-            '<p class="subtext">Load the supplied workbook into a new FinCom database.</p>'}
+            '<p class="subtext">Load an Excel workbook that uses FinCom’s tabs and headings into a new FinCom database.</p>'}
             ${!view.state.revision ? button('Import workbook', 'import', {symbol: 'upload'}) : ''}
           </div>
         </section>

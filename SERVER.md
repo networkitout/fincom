@@ -28,7 +28,13 @@ In the commands below, replace `you` with your user name on the server, and `192
 
 ## 2. Copy FinCom to the server
 
-**On your Mac,** in the FinCom folder:
+**Starting fresh?** Get FinCom straight from GitHub **on the server**, then skip steps 4 and 5:
+
+```bash
+git clone https://github.com/networkitout/fincom.git ~/fincom
+```
+
+**Already using FinCom on your Mac?** Copy it from there instead. In the FinCom folder:
 
 ```bash
 git archive --prefix=fincom/ HEAD | ssh you@192.168.1.50 tar -xf -
@@ -106,10 +112,16 @@ Each file shows how things stood before that day's first change. For the latest,
 
 ## Update FinCom
 
-Commit your changes, repeat step 2 from your Mac, then **on the server:**
+If you copied FinCom from your Mac, commit your changes and repeat step 2 from there. Then **on the server:**
 
 ```bash
 cd ~/fincom
+```
+
+If you got FinCom from GitHub, fetch the latest version:
+
+```bash
+git pull
 ```
 
 ```bash

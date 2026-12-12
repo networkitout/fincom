@@ -1,4 +1,4 @@
-"""Read the supplied FinCom workbook layout without executing Excel formulas."""
+"""Read the FinCom workbook layout without executing Excel formulas."""
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from io import BytesIO

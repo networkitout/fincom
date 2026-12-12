@@ -5,6 +5,8 @@ FinCom is a local Financial Command Center for planning bills by payday, trackin
 ## Run with Docker Compose
 
 ```sh
+git clone https://github.com/networkitout/fincom.git
+cd fincom
 docker compose up -d --build --wait
 ```
 
@@ -16,9 +18,11 @@ docker compose exec fincom python -m fincom --set-password
 
 To open FinCom from other devices on your network, see [Run FinCom on a Linux server](SERVER.md).
 
-On a fresh database, choose **Import workbook** and select the supplied Excel file. The importer expects the workbook’s original tabs and headings and preserves its dated payment plans and balance history. It also carries over unpaid and unverified items for review. Import is available before the first saved change.
+A new FinCom starts empty, with no bills, accounts, or balances. Choose **Set up paydays** to enter your payday schedule and paycheck, then add bills in **Bill directory** and accounts in **Debt tracker**.
 
-Compose makes the web app available only on the computer running it, unless you set `FINCOM_BIND`, and stores the SQLite database in the `fincom-data` named volume. FinCom is single-user, with one password. The app reads and writes your data locally. Strategy downloads go to your browser. The original workbook and local databases are excluded from the Docker build context.
+To bring in existing records instead, choose **Restore from backup** for a FinCom backup, or **Import workbook** for an Excel workbook that uses FinCom’s tabs and headings: Bill Directory, Paycheck Plan, Debt Tracker, Balance History, Action Log, and Guide & Settings. The importer preserves the workbook’s dated payment plans and balance history. It also carries over unpaid and unverified items for review. Import is available before the first saved change.
+
+Compose makes the web app available only on the computer running it, unless you set `FINCOM_BIND`, and stores the SQLite database in the `fincom-data` named volume. FinCom is single-user, with one password. The app reads and writes your data locally. Strategy downloads go to your browser. Workbooks, statements, backups, and local databases are excluded from the Docker build context and from Git.
 
 ### Signing in
 
@@ -63,7 +67,7 @@ Put settings in a file named `.env`. [.env.example](.env.example) lists them all
 - **Export strategy data** downloads JSON with debt balances, APRs, availability of statement minimums, promo terms, cash planning inputs, and nine paycheck windows. The default download uses aliases and omits notes. It includes a prompt for comparing avalanche, snowball, and promo-deadline approaches. Money fields use cents, APR fields use basis points, and period end dates are exclusive.
   The download includes future income scenarios and leaves out the gross salary input. Full backups include salary and source details.
 
-The initial workbook includes estimates and open verification items. Check the referenced statements and log actual amounts as they post. **After listed items** is the selected deposit less tracked commitments. Add one-time reserves for expenses you want included in a pay period.
+An imported workbook can include estimates and open verification items. Check the referenced statements and log actual amounts as they post. **After listed items** is the selected deposit less tracked commitments. Add one-time reserves for expenses you want included in a pay period.
 
 ## Back up the database
 
@@ -103,7 +107,7 @@ The optional MCP server reads the running planner’s strategy export on demand.
 ### Private connection on this Mac
 
 1. Start FinCom as usual. Install OpenAI’s `tunnel-client` from Platform tunnel settings. Create a tunnel associated with your intended ChatGPT workspace and Platform organization. Obtain a restricted runtime key with Tunnels Read and Use. [Platform tunnel settings](https://platform.openai.com/settings/organization/tunnels) · [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
-2. From the FinCom project directory, run the following in zsh. Replace `YOUR_TUNNEL_ID` with your tunnel ID. Enter the key at the hidden local prompt. The MCP command below uses this Mac’s installation of uv and FinCom. On another machine substitute absolute paths. Add `--port PORT` to that command if you changed the FinCom port.
+2. From the FinCom project directory, run the following in zsh. Replace `YOUR_TUNNEL_ID` with your tunnel ID. Enter the key at the hidden local prompt. The MCP command needs absolute paths: replace `/path/to/uv` with the output of `which uv`, and `/path/to/fincom` with this folder’s path from `pwd`. Add `--port PORT` to that command if you changed the FinCom port.
 
    ```zsh
    read -rs 'CONTROL_PLANE_API_KEY?Tunnel runtime key: '
