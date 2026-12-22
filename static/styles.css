@@ -698,3 +698,24 @@ dialog .callout { margin-bottom: 0; }
   margin: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md);
   background: var(--inset); font-size: var(--text-sm); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all;
 }
+
+/* Loan allocation and read-only receipts */
+.transfer-fields { padding: 0; margin: 0; border: 0; min-width: 0; }
+.transfer-box {
+  min-width: 0; margin: 0; display: grid; gap: var(--space-2); background: var(--inset);
+  border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--space-3);
+  font-size: var(--text-md); overflow-wrap: anywhere;
+}
+.transfer-box legend { font-weight: 650; font-size: var(--text-sm); }
+.transfer-line { display: flex; flex-wrap: wrap; gap: var(--space-2); justify-content: space-between; align-items: center; overflow-wrap: anywhere; }
+.transfer-periods {
+  display: grid; grid-template-columns: auto repeat(3, minmax(0, 1fr)); gap: var(--space-2);
+  text-align: right; font-size: var(--text-sm); font-variant-numeric: tabular-nums;
+}
+.transfer-periods span:nth-child(4n+1) { text-align: left; }
+.transfer-periods span:nth-child(-n+4) { color: var(--muted); font-weight: 650; }
+[data-review] > button { margin-top: var(--space-3); }
+@media (max-width: 480px) {
+  .transfer-fields > .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .transfer-periods { gap: var(--space-1); font-size: var(--text-xs); }
+}

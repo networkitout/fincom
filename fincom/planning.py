@@ -160,11 +160,27 @@ def generated_payment_rows(state, bills, start, end):
             yield {**row, 'nothing_due': nothing_due(row, balances)}
 
 
+def transfer_rows(state, start, end):
+    # The receipt is the single source of truth. Its rows have no separate editable payment.
+    for entry in state.get('consolidations', []):
+        posted = entry['date']
+        if start.isoformat() <= posted < end.isoformat():
+            for index, payment in enumerate(entry['payments']):
+                identifier = f"transfer-{entry['id']}-{index}"
+                yield {'id': identifier, 'consolidation_id': entry['id'], 'name': payment['name'],
+                       'bill_id': None, 'category': 'Consolidation', 'scope': 'external', 'autopay': 'no',
+                       'planned_on': posted, 'scheduled_on': posted, 'due_on': posted, 'minimum': None,
+                       'planned': payment['paid'], 'source_status': 'Planned', 'duplicate': False,
+                       'notes': entry['name'], 'covers_cycle': False, 'expense': False,
+                       'payments': [{'id': identifier, 'date': posted, 'amount': payment['paid'], 'notes': entry['name']}]}
+
+
 def schedule(state, start, end):
     bills = {bill['id']: bill for bill in state['bills']}
     rows = [item for item in saved_payment_rows(state, bills)
             if (not item.get('plan_removed') or item['payments']) and start <= date.fromisoformat(item['scheduled_on']) < end]
     rows.extend(generated_payment_rows(state, bills, start, end))
+    rows.extend(transfer_rows(state, start, end))
 
     return sorted(rows, key=lambda row: (row['scheduled_on'], row['name'].casefold(), row['id']))
 

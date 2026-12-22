@@ -85,7 +85,7 @@ function debtPage() {
   const current = active.length - groups.update.length;
   const oldest = active.map(row => latest(row).date).filter(Boolean).sort()[0];
   return heading('Debt tracker', 'Track statement balances, minimums, and promotional offers.',
-    button('Add debt', 'debt', {symbol: 'plus', style: 'primary'})) +
+    button('Consolidate debt', 'consolidate') + button('Add debt', 'debt', {symbol: 'plus', style: 'primary'})) +
     `<div class="work-page">
       <div class="panel mini-metrics">
         <div><span>Tracked revolving card debt</span><strong class="money">${debt.known ? money(debt.revolving) : '—'}</strong></div>
@@ -103,6 +103,7 @@ function debtPage() {
         })}
         ${dataTable('debts', groups[debtFilter], debtRow, debtFilter === 'update' ? 'Every balance is current.' : 'No debts match this view.')}
       </section>
+      ${transferHistory()}
       ${promoPanel(debt.promos)}
     </div>`;
 }

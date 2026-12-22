@@ -126,6 +126,10 @@ When saved values carry a date, put one `recordDateField()` in the status bar in
 
 Dashed means FinCom assumed it. Only a stamp the person just caused animates.
 
+### Consolidation review
+
+When recording several loan-funded payments, use one dialog with a fieldset for each card. Show the remaining balance on each card and keep the unused proceeds visible in the total. Review the complete batch before saving it. Reuse the same read-only receipt in Debt tracker and Overview. Keep the change together for Undo so that a single payment cannot be removed independently from the funding record.
+
 ## Other components
 
 - **Buttons:** one `primary` per page heading. `small` inside panels. `link` for secondary actions in a row. `danger` only for permanent deletion. The label starts with a verb, and the title names the record, such as "Skip Electric", because screen readers read it alone.

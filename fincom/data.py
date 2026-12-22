@@ -714,6 +714,9 @@ def mutate(state, action, payload, today):
     if not isinstance(payload, dict):
         raise ValueError('Send a valid FinCom record.')
     match action:
+        case 'consolidate':
+            from .consolidation import consolidate
+            consolidate(state, payload, today)
         case 'bill': save_bill(state, payload, today)
         case 'expense': save_bill(state, payload, today, expense=True)
         case 'delete-recurring': delete_recurring(state, payload.get('id'), today)

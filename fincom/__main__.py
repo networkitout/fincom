@@ -19,6 +19,7 @@ from .workbook import MAX_UPLOAD, read_workbook
 STATIC = Path(__file__).resolve().parent.parent / 'static'
 FILES = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'), '/theme.js': ('theme.js', 'text/javascript'),
          '/tables.js': ('tables.js', 'text/javascript'), '/billpay.js': ('billpay.js', 'text/javascript'),
+         '/consolidation.js': ('consolidation.js', 'text/javascript'),
          '/signin.js': ('signin.js', 'text/javascript'),
          '/directory.js': ('directory.js', 'text/javascript'), '/debts.js': ('debts.js', 'text/javascript'),
          '/styles.css': ('styles.css', 'text/css'), '/favicon.svg': ('favicon.svg', 'image/svg+xml')}
@@ -239,11 +240,17 @@ class Handler(BaseHTTPRequestHandler):
                 if type(request.get('revision')) is not int or request['revision'] != revision:
                     raise Conflict('FinCom changed in another session. Reload and try again.')
                 action, payload = request.get('action'), request.get('payload')
+                if action == 'preview-consolidation':
+                    mutate(state, 'consolidate', payload, today)
+                    self.send_json(200, state['consolidations'][-1])
+                    return
                 if action == 'revert':
                     updated, action, name = self.reverted(payload)
                 else:
                     name = subject(state, payload)
                     updated = mutate(state, action, payload, today)
+                    if action == 'consolidate':
+                        name = updated['consolidations'][-1]['name']
             written = self.server.store.write(revision, updated, action=action, subject=name, now=self.now())
             self.send_json(200, {'revision': written['revision'], 'import': written['import']})
         except Conflict as error:

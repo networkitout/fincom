@@ -3,6 +3,7 @@ import json
 import sqlite3
 from contextlib import closing
 
+from .consolidation import check_transfers
 from .data import (BACKUP_FORMAT, KINDS, SCOPES, backup_document, balance_goal, boolean, choice, day,
                    empty_future_income, expected_dates, income_source, integer, name, save_payday, string)
 
@@ -151,13 +152,22 @@ def check_workspace(state):
             raise ValueError
         if quarterly and (biweekly or bill['planned_day'] or bill['due_day']):
             raise ValueError
-    records(state['debts'], {
+    debt_ids = records(state['debts'], {
         'id': name, 'name': name, 'kind': lambda value: choice(value, KINDS, 'debt type'),
         'scope': scope, 'active': flag, 'apr': amount, 'apr_verified': flag, 'regular': amount,
         'cadence': name, 'notes': text, 'history': history,
         'promos': lambda rows: records(rows, {'id': name, 'label': name, 'apr': amount, 'expires': optional_day,
                                               'remaining': amount, 'status': text, 'deferred': text, 'notes': text}),
     })
+    transfers = state.get('consolidations', [])
+    records(transfers, {'id': name, 'name': name, 'date': required_day, 'loan_id': name, 'notes': text,
+                        'added_bill': flag, 'monthly': lambda v: integer(v, 'payment', minimum=1, optional=False)})
+    check_transfers(transfers, debt_ids)
+    for transfer in transfers:
+        records(transfer['payments'], {'name': name, 'previous': signed, 'budget': amount})
+        records(transfer['periods'], {'start': required_day, 'income': amount,
+                                      'before': lambda v: integer(v, 'outflow', maximum=10**16, optional=False),
+                                      'after': lambda v: integer(v, 'outflow', maximum=10**16, optional=False)})
     for debt in state['debts']:
         amount(debt.get('minimum'))
         for promo in debt['promos']:

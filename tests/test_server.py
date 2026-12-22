@@ -82,3 +82,20 @@ class ServerTest(TestCase):
         self.assertEqual(self.request('GET', '/api/view?payoff=1&payoff_extra=abc')[0], 400)
         self.assertEqual(self.request('GET', '/api/view?payoff=1&payoff_income=high&payoff_income_repeat=1')[0], 200)
         self.assertEqual(self.request('GET', '/api/view?payoff=1&payoff_income=most')[0], 400)
+
+    def test_consolidation_preview_is_read_only_and_save_reverts_as_one_change(self):
+        from test_consolidation import TODAY as posted, workspace, batch
+        from unittest.mock import patch
+        self.enterContext(patch.object(Handler, 'today', return_value=posted))
+        state = workspace()
+        self.server.store.write(1, state)
+        payload = batch(state)
+        status, preview = self.mutate('preview-consolidation', payload, 2)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(preview['periods']), 4)
+        self.assertEqual(self.server.store.read(), {**state, 'revision': 2})
+        self.assertEqual(self.mutate('consolidate', payload, 2)[0], 200)
+        self.assertEqual(self.mutate('consolidate', payload, 2)[0], 409)
+        self.assertEqual(self.server.store.read()['consolidations'][0]['payments'], preview['payments'])
+        self.assertEqual(self.mutate('revert', {'to': 2}, 3)[0], 200)
+        self.assertEqual(self.server.store.read(), {**state, 'revision': 4})

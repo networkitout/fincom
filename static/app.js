@@ -971,6 +971,7 @@ function removePlanDialog(id) {
 function paymentDialog(id) {
   const row = getItem(id);
   if (!row) return;
+  if (row.consolidation_id) return showTransfer(row.consolidation_id);
   const notes = row.notes ? `<p class="subtext">${h(row.notes)}</p>` : '';
   const title = [dateLabel(row.due_on, true), scopeNames[row.scope]];
   if (row.expense) title[0] = `Budget date ${dateLabel(row.planned_on, true)}`;
@@ -1198,6 +1199,17 @@ function commands(event) {
     case 'delete-recurring': deleteRecurringDialog(id); break;
     case 'remove-plan': removePlanDialog(id); break;
     case 'restore-plan': queueRowAction(control, 'restore-plan', {id}, 'Payment plan restored.'); break;
+    case 'consolidate': transferDialog(id); break;
+    case 'transfer-receipt': showTransfer(id); break;
+    case 'edit-transfer': editTransfer(control.form); break;
+    case 'add-transfer-card': appendCard(control.form, true); break;
+    case 'remove-transfer-card': {
+      const editor = control.form;
+      control.closest('[data-allocation]').remove();
+      transferSummary(editor);
+      editor.querySelector('[data-command="add-transfer-card"]').focus();
+      break;
+    }
     case 'debt': debtDialog(id); break;
     case 'cash-account': cashAccountDialog(id); break;
     case 'balance-zero':
@@ -1353,6 +1365,7 @@ const messages = {
   'budget-offer': 'Budget choice saved.',
   'promo-alert': 'Promo alert changed.',
   'quick-edit': 'Details updated.',
+  consolidate: 'Consolidation recorded. Card payments are under Other funding.',
   balance: 'Balance saved.',
   'restore-plan': 'Payment plan restored.',
 };
@@ -1369,6 +1382,7 @@ async function submit(event) {
   const submitButton = submitted.querySelector('button[type=submit]');
   const error = submitted.querySelector('.error');
   error.textContent = '';
+  if (action === 'consolidate') return submitTransfer(submitted);
   if (action === 'payoff-options') {
     const extra = submitted.elements.payoff_extra.value;
     payoffExtra = extra === '' ? 0 : Math.round(Number(extra) * 100);
