@@ -1,10 +1,13 @@
 import base64
+import io
 import json
 import stat
+import urllib.error
 from datetime import date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from fincom.banksync import (BankError, BankSync, SOURCE, apply_balances, claim_url, https_request, read_accounts,
@@ -78,6 +81,12 @@ class TokenTest(BankCase):
         with self.assertRaises(BankError):
             https_request('http://bridge.example/simplefin/accounts')
 
+    def test_an_error_keeps_the_explanation_sent_with_it(self):
+        refusal = urllib.error.HTTPError('https://bridge.example', 400, 'Bad Request', {}, io.BytesIO(b'{"errors": ["Why"]}'))
+        with patch('fincom.banksync.urllib.request.build_opener') as opener:
+            opener.return_value.open.side_effect = refusal
+            self.assertEqual(https_request('https://bridge.example/accounts'), (400, b'{"errors": ["Why"]}'))
+
 
 class ConnectionTest(BankCase):
     def test_connecting_claims_once_and_keeps_the_address_private(self):
@@ -109,6 +118,25 @@ class ConnectionTest(BankCase):
         self.bridge.accounts = (200, b'{"not": "an account set"}')
         with self.assertRaises(BankError):
             self.bank.fetch(ZONE)
+
+    def test_connecting_before_any_bank_is_linked_keeps_the_connection_and_says_why(self):
+        self.bridge.accounts = (400, b'{"errlist":[{"code":"gen.","msg":"No connections available."}],"accounts":[],"connections":[]}')
+        self.assertEqual(self.bank.connect_token(TOKEN, ZONE), [])
+        overview = self.bank.overview()
+        self.assertTrue(overview['connected'])
+        self.assertIsNone(overview['last_sync'])
+        self.assertIn('No connections available.', overview['problem'])
+        self.bridge.accounts = FakeBridge().accounts
+        self.clock.now += 301
+        self.assertEqual(len(self.bank.fetch(ZONE, manual=True)), 2)
+        self.assertIsNone(self.bank.overview()['problem'])
+
+    def test_an_error_without_a_readable_explanation_shows_its_number(self):
+        self.bank.connect_token(TOKEN, ZONE)
+        for body in (b'', b'<html>Bad</html>', b'[]', b'{"errlist": 5, "errors": "x"}', b'\xff'):
+            self.bridge.accounts = (400, body)
+            with self.subTest(body=body), self.assertRaisesRegex(BankError, 'error 400'):
+                self.bank.fetch(ZONE)
 
     def test_bank_messages_are_cleaned_and_shown(self):
         body = account_set({'id': 'a', 'name': 'A\x00\nB', 'balance': '1.005'},

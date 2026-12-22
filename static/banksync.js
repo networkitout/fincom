@@ -83,7 +83,8 @@ const bankForms = {
   async 'bank-connect'(data) {
     await postBank('/api/bank/connect', {token: data.get('token')});
     await load();
-    notify('SimpleFIN connected. Choose which FinCom account each bank account fills in.');
+    notify(view.bank.accounts.length ? 'SimpleFIN connected. Choose which FinCom account each bank account fills in.'
+      : 'SimpleFIN connected, but it hasn’t listed any accounts yet.');
   },
   async 'bank-links'(data, submitted) {
     const links = {};

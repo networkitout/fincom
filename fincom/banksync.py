@@ -59,7 +59,12 @@ def https_request(url, method='GET', headers=None):
                 raise BankError('SimpleFIN sent more data than FinCom expects. Try again later.')
             return response.status, body
     except urllib.error.HTTPError as error:
-        return error.code, b''
+        # SimpleFIN explains a refusal in the body, so keep it for the person to read.
+        try:
+            with error:
+                return error.code, error.read(MAX_RESPONSE)
+        except OSError:
+            return error.code, b''
     except (urllib.error.URLError, OSError) as error:
         raise BankError('FinCom couldn’t reach SimpleFIN. Check the server’s internet connection, then try again.') from error
 
@@ -110,6 +115,25 @@ def cents(value):
     return int((amount * 100).to_integral_value())
 
 
+def explanations(data):
+    """The messages SimpleFIN put in an Account Set, in the current and the older form."""
+    current, older = (data.get(key) if isinstance(data.get(key), list) else [] for key in ('errlist', 'errors'))
+    messages = [clean(error.get('msg')) for error in current if isinstance(error, dict)]
+    messages += [clean(error) for error in older if isinstance(error, str)]
+    return [message for message in messages if message]
+
+
+def refusal(status, body):
+    try:
+        data = json.loads(body)
+    except ValueError:
+        data = None
+    reasons = explanations(data) if isinstance(data, dict) else []
+    if reasons:
+        return f'SimpleFIN couldn’t list your accounts. It says: {" ".join(reasons)}'
+    return f'SimpleFIN had a problem (error {status}). FinCom will try again later.'
+
+
 def read_accounts(body, zone):
     """Turn an Account Set into the few facts FinCom keeps, and the messages to show."""
     try:
@@ -118,8 +142,6 @@ def read_accounts(body, zone):
         raise BankError('SimpleFIN sent something FinCom couldn’t read. Try again later.') from error
     if not isinstance(data, dict) or not isinstance(data.get('accounts'), list):
         raise BankError('SimpleFIN sent something FinCom couldn’t read. Try again later.')
-    messages = [clean(error.get('msg')) for error in data.get('errlist') or [] if isinstance(error, dict)]
-    messages += [clean(error) for error in data.get('errors') or [] if isinstance(error, str)]
     connections = {row.get('conn_id'): clean(row.get('name'), 120)
                    for row in data.get('connections') or [] if isinstance(row, dict)}
     accounts = []
@@ -136,7 +158,7 @@ def read_accounts(body, zone):
             'connection': connections.get(row.get('conn_id')) or clean(row.get('conn_name') or org.get('name'), 120),
             'currency': clean(row.get('currency'), 20), 'balance': cents(row.get('balance')), 'date': observed,
         })
-    return accounts, [message for message in messages if message]
+    return accounts, explanations(data)
 
 
 class BankSync:
@@ -200,7 +222,11 @@ class BankSync:
                 db.execute('DELETE FROM links')
                 db.execute('DELETE FROM status')
                 db.execute('INSERT OR REPLACE INTO connection VALUES (1, ?, ?)', (access, self.clock()))
-            return self._fetch(zone)
+            try:
+                return self._fetch(zone)
+            except BankError:
+                # The token is spent and the connection is saved, so this isn't a failure to connect. Settings shows why.
+                return []
 
     def disconnect(self):
         with self.lock, closing(self.connect()) as db, db:
@@ -229,7 +255,7 @@ class BankSync:
             if status == 402:
                 raise BankError('SimpleFIN Bridge says your subscription needs attention. Check it on the SimpleFIN website.')
             if status != 200:
-                raise BankError(f'SimpleFIN had a problem (error {status}). FinCom will try again later.')
+                raise BankError(refusal(status, body))
             accounts, messages = read_accounts(body, zone)
         except BankError as error:
             self._save_status(problem=str(error))
