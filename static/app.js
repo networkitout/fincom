@@ -159,6 +159,30 @@ function welcome() {
     </section>`;
 }
 
+// A downloaded backup is the only copy that isn't on the same disk as the data, unless the server copies its backups folder.
+const backupSnoozeKey = 'fincom-backup-reminder';
+const backupAge = () => view.last_backup ? Math.floor((Date.now() - Date.parse(view.last_backup)) / 86400000) : null;
+
+function backupDue() {
+  const limit = view.backup_reminder_days;
+  return Boolean(limit) && (backupAge() === null || backupAge() >= limit);
+}
+
+function backupStatus() {
+  const age = backupAge();
+  if (age === null) return 'You haven’t downloaded a backup yet.';
+  if (age < 1) return 'You downloaded a backup today.';
+  return `Your last downloaded backup is from ${dateLabel(view.last_backup.slice(0, 10), true)}, ${age} ${age === 1 ? 'day' : 'days'} ago.`;
+}
+
+function backupReminder() {
+  if (!backupDue() || (localStorage.getItem(backupSnoozeKey) || '') > view.today) return '';
+  return callout(`<p><strong>${backupStatus()}</strong> FinCom’s daily backups are on the same disk as your data. Keep a copy
+      somewhere else.</p>
+    <div class="actions"><a class="button small" href="/api/backup" download>${icon('download')} Download backup</a>
+      ${button('Not now', 'backup-snooze', {style: 'link small', title: 'Hide the backup reminder for 14 days'})}</div>`, 'amber', 'download');
+}
+
 function periodTitle(start, end) {
   return dateLabel(start) + ' – ' + dateLabel(dateShift(end, -1));
 }
@@ -188,7 +212,7 @@ function overview() {
   });
   return heading('Your pay period', 'See what each paycheck needs to cover.', button(
     'Add one-time item', 'one-time', {symbol: 'plus', style: 'primary'},
-  )) +
+  )) + backupReminder() +
     `<div class="overview-grid">
       <section class="hero" aria-label="Selected pay period">
         <div class="hero-top">
@@ -657,6 +681,7 @@ function settingsPage() {
         <section class="panel">${panelHead('Backup and restore')}
           <div class="panel-body stack">
             <p class="subtext">Download a full backup to keep a copy of your balances, schedules, payments, and settings.</p>
+            <p>${backupDue() ? badge('Backup due', 'amber') + ' ' : ''}${backupStatus()}</p>
             <div class="actions">
               <a class="button small" href="/api/backup" download>${icon('download')} Download backup</a>
               ${button('Restore from backup', 'restore-select', {symbol: 'upload', style: 'small'})}
@@ -1188,6 +1213,10 @@ function commands(event) {
       break;
     case 'reload': load(); break;
     case 'close': dialog.close(); break;
+    case 'backup-snooze':
+      localStorage.setItem(backupSnoozeKey, dateShift(view.today, 14));
+      draw();
+      break;
     case 'theme':
       setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
       drawThemeToggle();
@@ -1460,6 +1489,10 @@ async function submit(event) {
 }
 
 document.addEventListener('click', commands);
+// A download doesn't reload the page, so fetch the new backup date once the server has sent the file.
+document.addEventListener('click', event => {
+  if (event.target.closest('a[href="/api/backup"]')) setTimeout(load, 1500);
+});
 document.addEventListener('submit', submit);
 document.addEventListener('input', event => {
   const group = event.target.closest('.account-balance-fields');

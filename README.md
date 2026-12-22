@@ -18,6 +18,8 @@ docker compose exec fincom python -m fincom --set-password
 
 To open FinCom from other devices on your network, see [Run FinCom on a Linux server](SERVER.md).
 
+On a phone, add FinCom to the home screen so it opens full screen with its own icon: in Safari on iPhone, tap **Share → Add to Home Screen**; in Chrome on Android, open the menu and choose **Add to Home screen**.
+
 A new FinCom starts empty, with no bills, accounts, or balances. Choose **Set up paydays** to enter your payday schedule and paycheck, then add bills in **Bill directory** and accounts in **Debt tracker**.
 
 To bring in existing records instead, choose **Restore from backup** for a FinCom backup, or **Import workbook** for an Excel workbook that uses FinCom’s tabs and headings: Bill Directory, Paycheck Plan, Debt Tracker, Balance History, Action Log, and Guide & Settings. The importer preserves the workbook’s dated payment plans and balance history. It also carries over unpaid and unverified items for review. Import is available before the first saved change.
@@ -36,7 +38,7 @@ FinCom uses plain HTTP, which doesn't hide your password or finances from someon
 
 ### Other settings
 
-Put settings in a file named `.env`. [.env.example](.env.example) lists them all. `FINCOM_PORT` changes the port from 8080, and `FINCOM_TIMEZONE` changes the time zone from `America/New_York`. `FINCOM_BIND=0.0.0.0` lets other devices on your network reach FinCom. FinCom answers to `localhost` and any private IP address. List other names in `FINCOM_ALLOWED_HOSTS`.
+Put settings in a file named `.env`. [.env.example](.env.example) lists them all. `FINCOM_PORT` changes the port from 8080, `FINCOM_BACKUP_REMINDER_DAYS` changes how often FinCom reminds you to download a backup, and `FINCOM_TIMEZONE` changes the time zone from `America/New_York`. `FINCOM_BIND=0.0.0.0` lets other devices on your network reach FinCom. FinCom answers to `localhost` and any private IP address. List other names in `FINCOM_ALLOWED_HOSTS`.
 
 ## Plan by payday
 
@@ -75,7 +77,7 @@ An imported workbook can include estimates and open verification items. Check th
 
 ## Back up the database
 
-In **Settings → Backup and restore**, select **Download backup**. The full JSON backup includes private account names, notes, and figures. To restore, choose **Restore from backup**, preview the counts, and confirm **Replace workspace**. FinCom keeps a downloadable copy of the workspace from immediately before the latest restore.
+In **Settings → Backup and restore**, select **Download backup**. Settings shows when you last downloaded one. After 30 days, Overview reminds you; **Not now** hides the reminder for 14 days in that browser. Set `FINCOM_BACKUP_REMINDER_DAYS` to change the 30, or to 0 to turn the reminder off when a scheduled job already copies the backups folder to another disk. The full JSON backup includes private account names, notes, and figures. To restore, choose **Restore from backup**, preview the counts, and confirm **Replace workspace**. FinCom keeps a downloadable copy of the workspace from immediately before the latest restore.
 
 Every saved change keeps the version it replaced. After a save, the confirmation offers **Undo** for a few seconds. **Settings → Version history** lists the last 50 changes; **Revert to before this** restores the workspace from just before that change and undoes everything after it. A revert is saved as a new version, so it can be undone too. Before the first change each day, FinCom also writes a restorable `fincom-auto-YYYY-MM-DD.json` backup to a `backups` folder beside the database and keeps the most recent 30. In Docker that folder is `/data/backups` inside the `fincom-data` volume. Set `FINCOM_BACKUP_DIR` to write them elsewhere, such as a mounted folder that is itself backed up. These files hold the same private data as a full backup. Strategy exports are intended for analysis and cannot be restored as backups. FinCom opens in dark mode by default. Use the top bar to switch themes. FinCom remembers your choice in that browser.
 

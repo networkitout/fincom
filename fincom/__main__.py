@@ -22,7 +22,10 @@ FILES = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascrip
          '/consolidation.js': ('consolidation.js', 'text/javascript'),
          '/signin.js': ('signin.js', 'text/javascript'),
          '/directory.js': ('directory.js', 'text/javascript'), '/debts.js': ('debts.js', 'text/javascript'),
-         '/styles.css': ('styles.css', 'text/css'), '/favicon.svg': ('favicon.svg', 'image/svg+xml')}
+         '/styles.css': ('styles.css', 'text/css'), '/favicon.svg': ('favicon.svg', 'image/svg+xml'),
+         '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json'),
+         '/apple-touch-icon.png': ('apple-touch-icon.png', 'image/png'),
+         '/icon-192.png': ('icon-192.png', 'image/png'), '/icon-512.png': ('icon-512.png', 'image/png')}
 
 
 def allowed_hosts(names):
@@ -128,7 +131,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path in FILES:
             path, content_type = FILES[url.path]
-            self.reply(200, (STATIC / path).read_bytes(), content_type + '; charset=utf-8')
+            charset = '' if content_type.startswith('image/png') else '; charset=utf-8'
+            self.reply(200, (STATIC / path).read_bytes(), content_type + charset)
             return
         if url.path == '/health':
             self.server.store.read()
@@ -156,7 +160,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             index = int(query['period'][0]) if 'period' in query else None
             response = {'today': today.isoformat(), 'state': state, 'dashboard': dashboard(state, today, index),
-                        'has_recovery': self.server.store.has_recovery()}
+                        'has_recovery': self.server.store.has_recovery(), 'last_backup': self.server.store.last_backup(),
+                        'backup_reminder_days': getattr(self.server, 'backup_reminder_days', 30)}
             if query.get('insights') == ['1']:
                 response['insights'] = projected_load(state, today)
             if query.get('bill_reviews') == ['1']:
@@ -203,6 +208,7 @@ class Handler(BaseHTTPRequestHandler):
             label = 'fincom-before-restore'
         else:
             saved_on, state = self.today().isoformat(), self.server.store.read()
+            self.server.store.note_backup(self.now().isoformat(timespec='seconds'))
         self.send_json(200, make_backup(state, saved_on),
                        f'attachment; filename="{label}-{saved_on}.json"')
 
@@ -332,6 +338,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, {'revision': written['revision']})
 
 
+def reminder_days(value):
+    """Days between downloaded backups before FinCom reminds you. 0 turns the reminder off."""
+    try:
+        days = int(value) if value.strip() else 30
+    except ValueError:
+        days = 30
+    return max(days, 0)
+
+
 def main():
     parser = argparse.ArgumentParser(description='Start the FinCom local web application.')
     parser.add_argument('--host', default=os.getenv('FINCOM_HOST', '127.0.0.1'))
@@ -364,6 +379,7 @@ def main():
         server.auth = auth
         server.zone = zone
         server.allowed_hosts = allowed_hosts(os.getenv('FINCOM_ALLOWED_HOSTS', ''))
+        server.backup_reminder_days = reminder_days(os.getenv('FINCOM_BACKUP_REMINDER_DAYS', ''))
         print(f'FinCom is listening on port {server.server_port}.', flush=True)
         if not auth.ready():
             print('Set a password to use FinCom: python -m fincom --set-password', flush=True)

@@ -136,6 +136,7 @@ When recording several loan-funded payments, use one dialog with a fieldset for 
 - **Badges:** `badge(text, tone)`. Green is fine, amber needs attention, red is overdue or failed, and no tone is neutral. Never rely on the color alone.
 - **Messages:** `notify()` at the bottom left, clear of the amount column. Say what was saved, and what it means if that isn't obvious: "Electric: $85.00 marked paid. That's $15.00 under budget."
 - **Callouts:** for something to decide or fix, not for tips.
+- **Reminders:** something due for the whole workspace, such as a backup, is one amber callout under the Overview heading, with the action and a **Not now** link that hides it for 14 days in that browser. Settings shows the same status all the time.
 - **Empty lists:** say what goes there and how to add it, or that nothing needs doing.
 - **Icons:** from the `icons` list in `app.js`, always beside a word unless the meaning is universal, such as an arrow or close.
 

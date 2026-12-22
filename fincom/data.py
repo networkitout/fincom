@@ -68,6 +68,8 @@ class Store:
             # Each row keeps a workspace exactly as it was before the change that replaced it.
             connection.execute('CREATE TABLE IF NOT EXISTS history (revision INTEGER PRIMARY KEY, saved_at TEXT, '
                                'action TEXT, subject TEXT, data TEXT)')
+            # Facts about the database rather than the workspace, so restores and reverts leave them alone.
+            connection.execute('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)')
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=10)
@@ -100,6 +102,15 @@ class Store:
         with closing(self.connect()) as connection:
             backup = connection.execute('SELECT saved_on, data FROM recovery WHERE id = 1').fetchone()
         return (backup[0], loads(backup[1])) if backup else None
+
+    def note_backup(self, when):
+        with closing(self.connect()) as connection, connection:
+            connection.execute("INSERT OR REPLACE INTO meta VALUES ('last_backup', ?)", (when,))
+
+    def last_backup(self):
+        with closing(self.connect()) as connection:
+            row = connection.execute("SELECT value FROM meta WHERE key = 'last_backup'").fetchone()
+        return row[0] if row else None
 
     def has_recovery(self):
         with closing(self.connect()) as connection:

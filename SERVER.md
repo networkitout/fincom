@@ -108,6 +108,8 @@ There's nothing to copy until you've made a couple of changes. Once that works, 
 15 2 * * * cd /home/you/fincom && docker compose cp fincom:/data/backups/. /mnt/backup/fincom/ >/dev/null 2>&1
 ```
 
+Once the copy runs every night, you can stop FinCom's reminder to download backups: add `FINCOM_BACKUP_REMINDER_DAYS=0` to `.env`, then run `docker compose up -d`.
+
 Each file shows how things stood before that day's first change. For the latest, use **Download backup** in Settings. FinCom keeps 30 days, and the copies are never deleted.
 
 ## Update FinCom
