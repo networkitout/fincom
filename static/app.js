@@ -669,6 +669,7 @@ function settingsPage() {
       </div>
     </div>
     ${securityPanel()}
+    ${connectorPanel()}
     ${historyPanel()}`;
 }
 

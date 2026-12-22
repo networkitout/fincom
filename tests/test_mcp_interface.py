@@ -3,6 +3,8 @@ from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.util import find_spec
 import json
+import os
+import subprocess
 from pathlib import Path
 import sys
 from threading import Thread
@@ -29,14 +31,15 @@ class ConnectorTest(TestCase):
                 pass
 
             def do_GET(self):
-                requests.append(self.path)
+                requests.append((self.path, self.headers.get('Authorization')))
                 self.send_response(self.server.status)
                 self.end_headers()
                 self.wfile.write(json.dumps(export).encode())
 
         async def run(port):
             script = Path(__file__).resolve().parents[1] / 'fincom_mcp.py'
-            params = StdioServerParameters(command=sys.executable, args=[str(script), '--port', str(port)])
+            params = StdioServerParameters(command=sys.executable, args=[str(script), '--url', f'http://127.0.0.1:{port}'],
+                                           env={**os.environ, 'FINCOM_CONNECTOR_KEY': 'fincom-key-sample'})
             async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as client:
                 await client.initialize()
                 tools = (await client.list_tools()).tools
@@ -55,6 +58,10 @@ class ConnectorTest(TestCase):
                 httpd.status = 503
                 unavailable = await client.call_tool('fetch', {'id': 'cash-plan'})
                 self.assertTrue(unavailable.isError)
+                httpd.status = 401
+                refused = await client.call_tool('fetch', {'id': 'cash-plan'})
+                self.assertTrue(refused.isError)
+                self.assertIn('Settings → Claude connector', refused.content[0].text)
 
         with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as httpd:
             httpd.status = 200
@@ -65,4 +72,11 @@ class ConnectorTest(TestCase):
             finally:
                 httpd.shutdown()
                 thread.join()
-        self.assertEqual(set(requests), {'/api/export'})
+        self.assertEqual(set(requests), {('/api/export', 'Bearer fincom-key-sample')})
+
+    def test_the_connector_refuses_to_start_without_a_key(self):
+        script = Path(__file__).resolve().parents[1] / 'fincom_mcp.py'
+        env = {key: value for key, value in os.environ.items() if key != 'FINCOM_CONNECTOR_KEY'}
+        result = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('FINCOM_CONNECTOR_KEY', result.stderr)

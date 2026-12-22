@@ -100,33 +100,40 @@ python3 -m unittest discover -s tests
 
 To seed a new native database at startup, pass `--import-workbook '/path/to/workbook.xlsx'`. Native development defaults to `data/fincom.sqlite3`, with daily backups in `data/backups`.
 
-## Connect FinCom to ChatGPT
+## Connect FinCom to Claude
 
-**This connection doesn't work now that FinCom needs a password.** The MCP server has no way to sign in yet. Until it does, download a strategy export from Insights and attach it to a chat.
+Claude Desktop and Claude Code can read FinCom through a small connector, `fincom_mcp.py`, that runs on your computer. Claude can then answer questions such as “What’s left after the bills in my next paycheck?” or “Which card should get my extra payment this month?” The connector only reads: it can’t change FinCom, and it can’t see backups or the sign-in details.
 
-The optional MCP server reads the running planner’s strategy export on demand. ChatGPT can search the nine-paycheck outlook, fetch one pay period with its bill details, review active debt balances and APRs, or read the Future Income projection and balance target. Every result carries its source date and units. Planned payments and manually logged payments are FinCom records. Use connected bank data to confirm posting.
+**What Claude receives.** The same data as **Insights → Export strategy data**: the nine-paycheck outlook with each period’s bills, debt balances, APRs and promo offers, and the Future income projection. Account names are replaced by aliases unless you add `--account-names`. Notes and the gross salary input are left out. Everything Claude reads goes to Anthropic as part of the chat.
 
-**What ChatGPT receives.** The default uses account aliases and includes financial amounts, dates, and estimates. Notes and the gross salary input are omitted. For comparisons that require your actual bill and account labels, add `--account-names` to the local server command. The tools support read-only search and retrieval. Keep the tunnel private to the ChatGPT account or workspace intended to see these records.
+1. In FinCom, open **Settings → Claude connector** and choose **Create key**. Copy the key; FinCom shows it only once. Creating a new key, turning the connector off, or changing the password stops the old key.
+2. Install [uv](https://docs.astral.sh/uv/), which runs the connector and fetches the MCP library it needs. Run `which uv` and `pwd` in this folder to get the two paths below.
+3. Add the connector. Replace `http://192.168.1.50:8080` with FinCom’s address, or use `http://127.0.0.1:8080` when FinCom runs on the same computer.
 
-### Private connection on this Mac
+   **Claude Desktop:** open **Settings → Developer → Edit Config** and add FinCom to `claude_desktop_config.json`, then quit and reopen Claude:
 
-1. Start FinCom as usual. Install OpenAI’s `tunnel-client` from Platform tunnel settings. Create a tunnel associated with your intended ChatGPT workspace and Platform organization. Obtain a restricted runtime key with Tunnels Read and Use. [Platform tunnel settings](https://platform.openai.com/settings/organization/tunnels) · [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
-2. From the FinCom project directory, run the following in zsh. Replace `YOUR_TUNNEL_ID` with your tunnel ID. Enter the key at the hidden local prompt. The MCP command needs absolute paths: replace `/path/to/uv` with the output of `which uv`, and `/path/to/fincom` with this folder’s path from `pwd`. Add `--port PORT` to that command if you changed the FinCom port.
-
-   ```zsh
-   read -rs 'CONTROL_PLANE_API_KEY?Tunnel runtime key: '
-   export CONTROL_PLANE_API_KEY
-   tunnel-client init --sample sample_mcp_stdio_local --profile fincom \
-     --tunnel-id YOUR_TUNNEL_ID \
-     --mcp-command "/path/to/uv run --python 3.13 --script /path/to/fincom/fincom_mcp.py"
-   tunnel-client doctor --profile fincom --explain
-   tunnel-client run --profile fincom
+   ```json
+   {
+     "mcpServers": {
+       "fincom": {
+         "command": "/path/to/uv",
+         "args": ["run", "--python", "3.13", "--script", "/path/to/fincom/fincom_mcp.py", "--url", "http://192.168.1.50:8080"],
+         "env": {"FINCOM_CONNECTOR_KEY": "paste the key here"}
+       }
+     }
+   }
    ```
 
-3. Keep the tunnel client running. On ChatGPT web, open **Plugins → + → Add custom MCP server**, name it **FinCom**, choose **Tunnel**, select that tunnel, and choose **No authentication** for the local stdio server. The tunnel handles transport access. Create it, check that the discovered tools are `search` and `fetch`, and install it for your own use. Availability depends on plan and workspace permissions. [ChatGPT custom MCP setup](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
-4. In a new chat, select **@FinCom** and ask “What money is left after the bills in my next paycheck?” If your chat also offers **@Finances**, select both and ask “Compare my planned bills with posted payments. Flag uncertain matches.” FinCom is a separate planning source in the conversation. OpenAI documents Plaid and Experian as sources for its built-in Finances dashboard. [Finances in ChatGPT](https://help.openai.com/en/articles/20001222-finances-in-chatgpt)
+   **Claude Code:** run this once. `--scope user` makes FinCom available in every folder.
 
-Stop the tunnel client to take the connector offline. The normal FinCom app continues to work. For a one-time comparison on an account without custom MCP access, download the aliased strategy export from Insights and attach it to the chat.
+   ```sh
+   claude mcp add fincom --scope user --env FINCOM_CONNECTOR_KEY=paste-the-key-here -- \
+     /path/to/uv run --python 3.13 --script /path/to/fincom/fincom_mcp.py --url http://192.168.1.50:8080
+   ```
+
+4. Ask Claude “Use FinCom to show what’s due before my next payday.” It uses two tools, `search` and `fetch`.
+
+Both apps keep the key in their settings file on your computer. Treat it like a password: anyone with it can read your finances while they can reach FinCom. Over plain HTTP the key crosses your network unencrypted, like the sign-in cookie. Turn the connector off in Settings when you stop using it; the last time Claude used it is shown there.
 
 ## Change the design
 

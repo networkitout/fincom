@@ -21,6 +21,7 @@ MAX_FAILURES = 10
 LOCK_SECONDS = 15 * 60
 LOG_LIMIT = 500
 LOG_SHOWN = 50
+KEY_PREFIX = 'fincom-key-'
 SCRYPT = {'n': 2 ** 15, 'r': 8, 'p': 3}
 
 
@@ -95,6 +96,8 @@ class Auth:
             db.execute('CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, signed_in REAL, last_used REAL, '
                        'device TEXT, address TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY, at REAL, event TEXT, device TEXT, address TEXT)')
+            # One connector key at a time. It reads the strategy export and nothing else.
+            db.execute('CREATE TABLE IF NOT EXISTS connector (token TEXT PRIMARY KEY, created REAL, last_used REAL)')
         os.chmod(path, 0o600)
 
     def connect(self):
@@ -116,6 +119,33 @@ class Auth:
             if now - row[1] >= SEEN_SECONDS:
                 db.execute('UPDATE sessions SET last_used = ? WHERE token = ?', (now, fingerprint(token)))
         return True
+
+    def connector_key(self, key):
+        """Whether a key is the current connector key. Only the strategy export accepts one."""
+        if not key or not key.startswith(KEY_PREFIX):
+            return False
+        now = self.clock()
+        with closing(self.connect()) as db, db:
+            row = db.execute('SELECT last_used FROM connector WHERE token = ?', (fingerprint(key),)).fetchone()
+            if row is None:
+                return False
+            if row[0] is None or now - row[0] >= SEEN_SECONDS:
+                db.execute('UPDATE connector SET last_used = ? WHERE token = ?', (now, fingerprint(key)))
+        return True
+
+    def create_connector_key(self, device='', address=''):
+        """Replaces any earlier key. The key itself is returned once and never stored."""
+        key = KEY_PREFIX + secrets.token_urlsafe(32)
+        with closing(self.connect()) as db, db:
+            db.execute('DELETE FROM connector')
+            db.execute('INSERT INTO connector VALUES (?, ?, NULL)', (fingerprint(key), self.clock()))
+            self._log(db, 'connector-key-created', device, address)
+        return key
+
+    def remove_connector_key(self, device='', address=''):
+        with closing(self.connect()) as db, db:
+            if db.execute('DELETE FROM connector').rowcount:
+                self._log(db, 'connector-key-removed', device, address)
 
     def sign_in(self, password, device='', address='', replacing=None):
         with self.checking, closing(self.connect()) as db, db:
@@ -157,7 +187,9 @@ class Auth:
             devices = db.execute('SELECT token, signed_in, last_used, device, address FROM sessions WHERE signed_in > ? '
                                  'ORDER BY token = ? DESC, last_used DESC', (self.clock() - SESSION_SECONDS, mine)).fetchall()
             log = db.execute('SELECT at, event, device, address FROM log ORDER BY id DESC LIMIT ?', (LOG_SHOWN,)).fetchall()
-        return {'devices': [{'current': found == mine, 'signed_in': signed_in, 'last_used': last_used, 'device': device,
+            key = db.execute('SELECT created, last_used FROM connector').fetchone()
+        return {'connector': key and {'created': key[0], 'last_used': key[1]},
+                'devices': [{'current': found == mine, 'signed_in': signed_in, 'last_used': last_used, 'device': device,
                              'address': address} for found, signed_in, last_used, device, address in devices],
                 'activity': [{'at': at, 'event': event, 'device': device, 'address': address}
                              for at, event, device, address in log]}
@@ -187,6 +219,7 @@ class Auth:
     def _save(self, db, password):
         db.execute('UPDATE account SET password = ?, failures = 0, locked_until = 0', (hash_password(password),))
         db.execute('DELETE FROM sessions')
+        db.execute('DELETE FROM connector')
 
     def _start(self, db, event, device, address):
         now = self.clock()

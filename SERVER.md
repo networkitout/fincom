@@ -145,4 +145,4 @@ Your data, password, and settings stay as they are.
 
 - **Firewalls:** Docker opens its ports ahead of common Linux firewalls such as `ufw`, so a rule there won't block FinCom. Every device on your network can reach the sign-in page. To go back to the server only, remove `FINCOM_BIND` from `.env` and run `docker compose up -d`.
 - **HTTPS:** it's optional. If you run a proxy such as Caddy or nginx on the server, remove `FINCOM_BIND` from `.env` so the proxy is the only way in, list the proxy's name in `FINCOM_ALLOWED_HOSTS`, and set `FINCOM_HTTPS=on`. The proxy has to pass along the original host name and port.
-- **ChatGPT:** the connector described in the README doesn't work with sign-in yet.
+- **Claude:** to let Claude Desktop or Claude Code read FinCom on the server, see “Connect FinCom to Claude” in the README. Point the connector’s `--url` at the server’s address.

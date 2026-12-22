@@ -224,6 +224,41 @@ class LockoutTest(AuthCase):
             self.assertEqual(db.execute('SELECT count(*) FROM log').fetchone()[0], 5)
 
 
+class ConnectorKeyTest(AuthCase):
+    def test_a_key_is_shown_once_and_stored_hashed(self):
+        key = self.auth.create_connector_key()
+        self.assertTrue(key.startswith('fincom-key-'))
+        self.assertTrue(self.auth.connector_key(key))
+        self.assertNotIn(key.encode(), self.path.read_bytes())
+        self.assertNotIn(key, json.dumps(self.auth.overview(None)))
+
+    def test_only_the_newest_key_works(self):
+        old = self.auth.create_connector_key()
+        new = self.auth.create_connector_key()
+        self.assertFalse(self.auth.connector_key(old))
+        self.assertTrue(self.auth.connector_key(new))
+        for guess in ('', 'fincom-key-', new[:-1], new + 'x', 'Bearer ' + new):
+            self.assertFalse(self.auth.connector_key(guess))
+
+    def test_removing_or_resetting_the_password_ends_the_key(self):
+        key = self.auth.create_connector_key()
+        self.auth.remove_connector_key()
+        self.assertFalse(self.auth.connector_key(key))
+        self.assertIsNone(self.auth.overview(None)['connector'])
+        key = self.auth.create_connector_key()
+        self.auth.set_password(PASSWORD)
+        self.assertFalse(self.auth.connector_key(key))
+
+    def test_the_overview_says_when_the_key_was_used(self):
+        key = self.auth.create_connector_key()
+        self.assertEqual(self.auth.overview(None)['connector'], {'created': self.clock.now, 'last_used': None})
+        self.clock.now += 60
+        self.auth.connector_key(key)
+        self.assertEqual(self.auth.overview(None)['connector']['last_used'], self.clock.now)
+        events = [row['event'] for row in self.auth.overview(None)['activity']]
+        self.assertIn('connector-key-created', events)
+
+
 class ServerAuthTest(AuthCase):
     def setUp(self):
         super().setUp()
@@ -260,6 +295,7 @@ class ServerAuthTest(AuthCase):
         reads = ['/api/view', '/api/view?history=1&security=1', '/api/export', '/api/export?names=1', '/api/backup',
                  '/api/backup/recovery', '/api/anything', '/API/view', '//api/view', '/api/view/', '/anything']
         writes = ['/api/mutate', '/api/import', '/api/backup/preview', '/api/backup/restore', '/api/sign-out',
+                  '/api/connector-key', '/api/connector-key/remove',
                   '/api/sign-out-others', '/api/password', '/api/sign-in/', '/api/anything']
         for cookie in (None, 'fincom_session=', 'fincom_session=guess', 'other=1'):
             for method, paths in (('GET', reads), ('POST', writes)):
@@ -269,6 +305,22 @@ class ServerAuthTest(AuthCase):
                         self.assertEqual(status, 401)
                         self.assertEqual(set(json.loads(content)), {'error', 'setup'})
                         self.assertIsNone(headers['Set-Cookie'])
+
+    def test_a_connector_key_reads_the_export_and_nothing_else(self):
+        cookie = self.cookie()
+        status, content, _ = self.request('POST', '/api/connector-key', {}, cookie)
+        self.assertEqual(status, 200)
+        bearer = {'Authorization': 'Bearer ' + json.loads(content)['key']}
+        for path in ('/api/export', '/api/export?names=1'):
+            self.assertEqual(self.request('GET', path, headers=bearer)[0], 200)
+        for path in ('/api/view', '/api/backup', '/api/backup/recovery', '/api/view?security=1'):
+            self.assertEqual(self.request('GET', path, headers=bearer)[0], 401)
+        for path in ('/api/mutate', '/api/connector-key', '/api/connector-key/remove', '/api/sign-out'):
+            self.assertEqual(self.request('POST', path, {}, headers=bearer)[0], 401)
+        self.assertEqual(self.request('GET', '/api/export', headers={**bearer, 'Host': 'evil.example'})[0], 403)
+        self.assertEqual(self.request('GET', '/api/export', headers={'Authorization': 'Basic x'})[0], 401)
+        self.assertEqual(self.request('POST', '/api/connector-key/remove', {}, cookie)[0], 200)
+        self.assertEqual(self.request('GET', '/api/export', headers=bearer)[0], 401)
 
     def test_every_address_in_the_server_is_public_on_purpose(self):
         self.assertEqual(self.request('GET', '/health')[:2], (200, b'{"status": "ok"}'))

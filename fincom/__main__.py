@@ -134,7 +134,10 @@ class Handler(BaseHTTPRequestHandler):
             self.server.store.read()
             self.send_json(200, {'status': 'ok'})
             return
-        # Everything from here down is private.
+        # Everything from here down is private. A connector key opens the strategy export and nothing else.
+        if url.path == '/api/export' and self.connector_allowed():
+            self.send_export(url)
+            return
         if not self.signed_in():
             self.ask_to_sign_in()
             return
@@ -144,13 +147,12 @@ class Handler(BaseHTTPRequestHandler):
         if url.path not in {'/api/view', '/api/export'}:
             self.send_json(404, {'error': 'That FinCom page is unavailable.'})
             return
+        if url.path == '/api/export':
+            self.send_export(url)
+            return
         query = parse_qs(url.query)
         state = self.server.store.read()
         today = self.today()
-        if url.path == '/api/export':
-            response = strategy_export(state, today, aliases=query.get('names') != ['1'])
-            self.send_json(200, response, f'attachment; filename="fincom-strategy-{today.isoformat()}.json"')
-            return
         try:
             index = int(query['period'][0]) if 'period' in query else None
             response = {'today': today.isoformat(), 'state': state, 'dashboard': dashboard(state, today, index),
@@ -180,6 +182,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, response)
         except (ValueError, OverflowError):
             self.send_json(400, {'error': 'Choose a valid pay period or payoff budget.'})
+
+    def connector_allowed(self):
+        scheme, _, key = self.headers.get('Authorization', '').partition(' ')
+        return scheme.lower() == 'bearer' and self.server.auth.connector_key(key.strip())
+
+    def send_export(self, url):
+        today = self.today()
+        response = strategy_export(self.server.store.read(), today, aliases=parse_qs(url.query).get('names') != ['1'])
+        self.send_json(200, response, f'attachment; filename="fincom-strategy-{today.isoformat()}.json"')
 
     def download_backup(self, path):
         label = 'fincom-backup'
@@ -213,7 +224,8 @@ class Handler(BaseHTTPRequestHandler):
         if path != '/api/sign-in' and not self.signed_in():
             self.ask_to_sign_in()
             return
-        if path in {'/api/sign-in', '/api/sign-out', '/api/sign-out-others', '/api/password'}:
+        if path in {'/api/sign-in', '/api/sign-out', '/api/sign-out-others', '/api/password',
+                    '/api/connector-key', '/api/connector-key/remove'}:
             self.handle_sign_in(path)
             return
         if path not in {'/api/import', '/api/mutate', '/api/backup/preview', '/api/backup/restore'}:
@@ -270,6 +282,11 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/password':
                 current, new = self.read_passwords('current', 'new')
                 self.send_json(200, {}, cookie=auth.change_password(current, new, device, address))
+            elif path == '/api/connector-key':
+                self.send_json(200, {'key': auth.create_connector_key(device, address)})
+            elif path == '/api/connector-key/remove':
+                auth.remove_connector_key(device, address)
+                self.send_json(200, {})
             elif path == '/api/sign-out':
                 auth.sign_out(token, device, address)
                 self.send_json(200, {}, cookie='')

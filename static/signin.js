@@ -14,6 +14,8 @@ const securityEvents = {
   'sign-out-others': 'Signed out other devices',
   'password-changed': 'Password changed',
   'password-set': 'Password set on the server',
+  'connector-key-created': 'Claude connector key created',
+  'connector-key-removed': 'Claude connector key removed',
 };
 const securityWarnings = new Set(['sign-in-failed', 'password-failed', 'locked']);
 
@@ -129,7 +131,51 @@ function securityPanel() {
   </section>`;
 }
 
+// The connector key lets Claude read the strategy export, the same data as Insights → Export strategy data.
+function connectorPanel() {
+  if (!view.security) return '';
+  const key = view.security.connector;
+  const status = key
+    ? `<div class="history-row"><div><strong>Key in use</strong>
+        <div class="meta">Created ${momentLabel(key.created)} · ${key.last_used ? `Last used ${momentLabel(key.last_used)}` : 'Not used yet'}</div></div>
+        ${badge('On', 'green')}</div>`
+    : '<p class="subtext">Off. Claude can’t read FinCom until you create a key.</p>';
+  return `<section class="panel section">${panelHead('Claude connector',
+    'Lets Claude read your pay periods, bills, debts, and future income. It can’t change anything or see backups.',
+    `<div class="actions">${button(key ? 'Replace key' : 'Create key', 'connector-key', {style: 'small', title: key ? 'Replace connector key' : 'Create connector key'})}
+      ${key ? button('Turn off', 'connector-key-remove', {style: 'small', title: 'Turn off Claude connector'}) : ''}</div>`)}
+    <div class="panel-body stack">${status}
+      ${key ? '<p class="subtext">Changing or resetting the password also turns the connector off.</p>' : ''}</div>
+  </section>`;
+}
+
+function connectorKeyDialog(key) {
+  openDialog('Claude connector key', `<div class="stack">
+    <p>Copy this key now. FinCom won’t show it again.</p>
+    <pre class="command">${h(key)}</pre>
+    <p>FinCom’s address for the connector is <code>${h(location.origin)}</code>.</p>
+    <p class="subtext">README.md, under “Connect FinCom to Claude”, shows where to put both. Anyone with this key can read your
+      finances, so keep it out of chats, notes, and screenshots.</p>
+    <div class="dialog-actions">${button('Done', 'close', {style: 'primary'})}</div></div>`);
+}
+
 const signInCommands = {
+  async 'connector-key'() {
+    if (!view.security.connector) return signInCommands['connector-key-create']();
+    openDialog('Replace connector key?', `<div class="stack">
+      <p>The old key stops working at once. Claude can’t read FinCom until you give it the new key.</p>
+      <div class="dialog-actions">${button('Cancel', 'close', {style: 'link'})}${button('Replace key', 'connector-key-create', {style: 'primary'})}</div></div>`);
+  },
+  async 'connector-key-create'() {
+    const {key} = await postSignIn('/api/connector-key');
+    await load();
+    connectorKeyDialog(key);
+  },
+  async 'connector-key-remove'() {
+    await postSignIn('/api/connector-key/remove');
+    await load();
+    notify('Claude connector turned off.');
+  },
   'change-password': passwordDialog,
   async 'sign-out'() {
     await postSignIn('/api/sign-out');

@@ -8,3 +8,4 @@ __pycache__/
 *.sqlite3-*
 fincom-backup-*.json
 fincom-before-restore-*.json
+.claude/

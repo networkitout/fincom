@@ -153,6 +153,7 @@ When recording several loan-funded payments, use one dialog with a fieldset for 
 - The sign-in page is one panel with no navigation. It says nothing about the workspace, not even whether there's data in it.
 - Don't write account names, amounts, or passwords into addresses, the browser's storage, or the server log.
 - Wrapping a command people type in `<pre class="command">` lets one click select all of it.
+- A key FinCom creates, such as the connector key, is shown once in a dialog, in `<pre class="command">`, with a line saying it won't be shown again. Store only its hash, and say in the panel what it opens and when it was last used.
 
 ## Writing
 
