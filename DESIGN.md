@@ -130,6 +130,8 @@ Dashed means FinCom assumed it. Only a stamp the person just caused animates.
 
 When records from another service feed FinCom accounts, as in Bank sync, show one row per outside account: its name and latest figure on the left, the FinCom account to fill in on the right, and a line saying exactly what FinCom will record. Update that line as choices change, and save all the links with one button.
 
+An unlinked row offers **Create account**, for when FinCom has nothing to link it to. It opens a dialog with the likely name and type filled in and the same line saying what will be recorded. Creating, linking, and recording are one change with one Undo. Keep choices on other rows that haven't been saved.
+
 ### Consolidation review
 
 When recording several loan-funded payments, use one dialog with a fieldset for each card. Show the remaining balance on each card and keep the unused proceeds visible in the total. Review the complete batch before saving it. Reuse the same read-only receipt in Debt tracker and Overview. Keep the change together for Undo so that a single payment cannot be removed independently from the funding record.

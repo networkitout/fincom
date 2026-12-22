@@ -20,6 +20,8 @@ from decimal import Decimal, InvalidOperation
 from threading import Lock
 from urllib.parse import unquote, urlsplit, urlunsplit
 
+from .data import KINDS, boolean, choice, mutate, name
+
 SOURCE = 'Bank sync'
 MAX_RESPONSE = 5 * 1024 * 1024
 TIMEOUT = 60
@@ -285,6 +287,10 @@ class BankSync:
             db.execute('DELETE FROM links')
             db.executemany('INSERT INTO links VALUES (?, ?, ?)', rows)
 
+    def link(self, account, target, flip):
+        with closing(self.connect()) as db, db:
+            db.execute('INSERT OR REPLACE INTO links VALUES (?, ?, ?)', (account, target, int(flip)))
+
     def due(self, now):
         """Once a day, from early morning, and again a few hours later if the first try failed."""
         if not self.connected() or now.hour < SYNC_HOUR:
@@ -361,3 +367,26 @@ def apply_balances(state, accounts, links, today):
         if moved:
             changed.append(target['name'])
     return updated, changed
+
+
+def create_account(state, account, link, payload, today):
+    """Add a debt or cash account for a bank account, with its balance. Returns (workspace, action, name, link)."""
+    if link and link['target'] in targets(state):
+        raise ValueError('That bank account is already linked. Reload to see it.')
+    if account['currency'] not in {'USD', ''}:
+        raise ValueError('FinCom only syncs accounts in US dollars.')
+    title = name(payload.get('name'), 'account name')
+    kind = choice(payload.get('kind'), (*KINDS, 'cash'), 'account type')
+    flip = boolean(payload.get('flip'), 'flip sign')
+    group = 'cash_accounts' if kind == 'cash' else 'debts'
+    if any(row['active'] and row['name'].casefold() == title.casefold() for row in state['debts'] + state['cash_accounts']):
+        raise ValueError(f'FinCom already has {title}. Link the bank account to it, or use another name.')
+    action = 'cash-account' if kind == 'cash' else 'debt'
+    details = {'name': title, 'active': True}
+    if action == 'debt':
+        # The bank doesn't share the APR or the minimum, so they stay empty until someone fills them in.
+        details.update(kind=kind, scope='paycheck', cadence='Monthly', apr_verified=False)
+    updated = mutate(deepcopy(state), action, details, today)
+    link = {'target': f"{'cash' if kind == 'cash' else 'debt'}:{updated[group][-1]['id']}", 'flip': flip}
+    updated, _ = apply_balances(updated, [account], {account['id']: link}, today)
+    return updated, action, title, link

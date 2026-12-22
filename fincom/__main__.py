@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 from .auth import COOKIE, SESSION_SECONDS, Auth, Locked, NotReady, WrongPassword, auth_path, set_from_terminal
-from .banksync import BankError, BankSync, apply_balances, bank_path, targets
+from .banksync import BankError, BankSync, apply_balances, bank_path, create_account, targets
 from .backup import MAX_BACKUP, make_backup, read_backup
 from .data import Conflict, Store, mutate, subject
 from .planning import dashboard, future_income_plan, payoff_plan, projected_load, review_backlog, strategy_export
@@ -290,12 +290,14 @@ class Handler(BaseHTTPRequestHandler):
     def handle_bank(self, path):
         bank, zone = self.server.bank, self.server.zone
         try:
-            request = json.loads(self.read_payload(64 * 1024)) if path in {'/api/bank/connect', '/api/bank/links'} else {}
+            request = json.loads(self.read_payload(64 * 1024)) if path in BANK_FORMS else {}
             if not isinstance(request, dict):
                 raise ValueError('Send a valid FinCom request.')
             if path == '/api/bank/connect':
                 bank.connect_token(request.get('token'), zone)
                 self.send_json(200, {'recorded': []})
+            elif path == '/api/bank/create':
+                self.send_json(200, create_from_bank(self.server, request, self.now()))
             elif path == '/api/bank/disconnect':
                 bank.disconnect()
                 self.send_json(200, {})
@@ -372,7 +374,25 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, {'revision': written['revision']})
 
 
-BANK_PATHS = {'/api/bank/connect', '/api/bank/links', '/api/bank/sync', '/api/bank/disconnect'}
+BANK_PATHS = {'/api/bank/connect', '/api/bank/links', '/api/bank/create', '/api/bank/sync', '/api/bank/disconnect'}
+BANK_FORMS = {'/api/bank/connect', '/api/bank/links', '/api/bank/create'}
+
+
+def create_from_bank(server, request, now):
+    """Create the FinCom account a bank account needs, link it, and record its balance as one change."""
+    bank = server.bank
+    account = next((row for row in bank.status().get('accounts', []) if row['id'] == request.get('account')), None)
+    if account is None:
+        raise ValueError('That bank account is no longer in SimpleFIN. Sync, then try again.')
+    state = server.store.read()
+    updated, action, name, link = create_account(state, account, bank.links().get(account['id']), request, now.date())
+    try:
+        written = server.store.write(state['revision'], updated, action=action, subject=name, now=now)
+    except Conflict as error:
+        raise ValueError('FinCom changed in another session. Try again.') from error
+    bank.link(account['id'], link['target'], link['flip'])
+    bank.note_recorded()
+    return {'revision': written['revision'], 'name': name}
 
 
 def record_bank_balances(server, now):

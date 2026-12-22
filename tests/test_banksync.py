@@ -302,6 +302,63 @@ class BankServerTest(ServerTest):
         self.assertEqual(self.post('/api/bank/disconnect')[0], 200)
         self.assertNotIn('bank', json.dumps(self.server.store.read()).replace('bank-sync', ''))
 
+    def create(self, account='card', name='New card', kind='revolving', flip=False):
+        return self.post('/api/bank/create', {'account': account, 'name': name, 'kind': kind, 'flip': flip})
+
+    def test_creating_a_debt_links_it_and_records_its_balance_in_one_change(self):
+        self.post('/api/bank/connect', {'token': TOKEN})
+        self.post('/api/bank/links', {'links': {'check': {'target': 'spending', 'flip': False}}})
+        before = self.server.store.read()['revision']
+        status, body = self.create()
+        self.assertEqual((status, body), (200, {'revision': before + 1, 'name': 'New card'}))
+        state = self.server.store.read()
+        debt = state['debts'][-1]
+        self.assertEqual((debt['name'], debt['kind'], debt['active'], debt['apr'], debt['minimum']),
+                         ('New card', 'revolving', True, None, None))
+        self.assertEqual(debt['history'], [{'date': '2026-12-22', 'amount': 150025, 'source': SOURCE, 'notes': ''}])
+        self.assertEqual(self.server.store.history()[0]['subject'], 'New card')
+        self.assertEqual(self.server.bank.links(), {'check': {'target': 'spending', 'flip': False},
+                                                    'card': {'target': f"debt:{debt['id']}", 'flip': False}})
+        self.assertEqual(self.request('GET', '/api/view?bank=1')[0], 200)
+
+    def test_creating_a_cash_account_and_flipping_a_sign(self):
+        self.post('/api/bank/connect', {'token': TOKEN})
+        self.assertEqual(self.create('check', 'Checking', 'cash')[0], 200)
+        self.assertEqual(self.server.store.read()['cash_accounts'][-1]['history'][-1]['amount'], 240000)
+        self.assertEqual(self.create('card', 'Backwards', 'installment', True)[0], 200)
+        self.assertEqual(self.server.store.read()['debts'][-1]['history'][-1]['amount'], -150025)
+
+    def test_an_account_is_created_once_and_only_from_a_real_bank_account(self):
+        self.post('/api/bank/connect', {'token': TOKEN})
+        for change, words in (({'account': 'gone'}, 'no longer'), ({'account': ['card']}, 'no longer'), ({'name': ' '}, 'name'),
+                              ({'name': 'cARD'}, 'already has'), ({'kind': 'spending'}, 'type'), ({'flip': 'yes'}, 'sign')):
+            revision = self.server.store.read()['revision']
+            with self.subTest(change=change):
+                status, body = self.create(**change)
+                self.assertEqual(status, 400)
+                self.assertIn(words, body['error'])
+                self.assertEqual(self.server.store.read()['revision'], revision)
+                self.assertEqual(self.server.bank.links(), {})
+        self.assertEqual(self.create()[0], 200)
+        status, body = self.create(name='Another')
+        self.assertEqual(status, 400)
+        self.assertIn('already linked', body['error'])
+
+    def test_an_account_can_be_created_again_after_an_undo(self):
+        self.post('/api/bank/connect', {'token': TOKEN})
+        before = self.server.store.read()
+        self.create()
+        state = self.server.store.read()
+        self.server.store.write(state['revision'], {**state, 'debts': before['debts']})
+        self.assertEqual(self.create()[0], 200)
+        state = self.server.store.read()
+        self.assertEqual(self.server.bank.links()['card']['target'], f"debt:{state['debts'][-1]['id']}")
+
+    def test_other_currencies_cannot_be_created(self):
+        self.bridge.accounts = (200, account_set({'id': 'euro', 'name': 'Euro', 'balance': '5.00', 'currency': 'EUR'}))
+        self.post('/api/bank/connect', {'token': TOKEN})
+        self.assertIn('US dollars', self.create('euro', 'Euro', 'cash')[1]['error'])
+
     def test_bad_tokens_and_refusals_are_explained(self):
         status, body = self.post('/api/bank/connect', {'token': 'nope'})
         self.assertEqual(status, 400)
