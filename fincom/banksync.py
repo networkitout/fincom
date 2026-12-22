@@ -1,0 +1,337 @@
+"""Read-only bank balances from SimpleFIN, following https://www.simplefin.org/protocol.html.
+
+The access address SimpleFIN hands out works like a password to your bank data. It lives in its own file beside the
+database, readable only by FinCom, and never goes into backups, exports, the version history, or the browser.
+"""
+import base64
+import binascii
+import json
+import os
+import re
+import sqlite3
+import ssl
+import time
+import urllib.error
+import urllib.request
+from contextlib import closing
+from copy import deepcopy
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from threading import Lock
+from urllib.parse import unquote, urlsplit, urlunsplit
+
+SOURCE = 'Bank sync'
+MAX_RESPONSE = 5 * 1024 * 1024
+TIMEOUT = 60
+MANUAL_GAP = 5 * 60
+RETRY_GAP = 3 * 60 * 60
+SYNC_HOUR = 6
+MESSAGE_LIMIT = 300
+BAD_TOKEN = 'That doesn’t look like a SimpleFIN setup token. Copy the whole token from SimpleFIN Bridge and paste it again.'
+
+
+class BankError(Exception):
+    """SimpleFIN couldn't be reached, or it refused. The message is safe to show."""
+
+
+def bank_path(database):
+    return database.with_suffix('.bank.sqlite3')
+
+
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    # A redirect could carry the credentials somewhere else, or to plain HTTP.
+    def redirect_request(self, *args, **kwargs):
+        raise BankError('SimpleFIN sent FinCom somewhere unexpected, so FinCom stopped. Try again later.')
+
+
+def https_request(url, method='GET', headers=None):
+    """Returns (status, body). Certificates are always checked."""
+    if urlsplit(url).scheme != 'https':
+        raise BankError('FinCom only talks to SimpleFIN over HTTPS.')
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context()), NoRedirects)
+    # SimpleFIN's firewall turns away Python's default user agent.
+    headers = {'User-Agent': 'FinCom', 'Accept': 'application/json', **(headers or {})}
+    request = urllib.request.Request(url, method=method, headers=headers, data=b'' if method == 'POST' else None)
+    try:
+        with opener.open(request, timeout=TIMEOUT) as response:
+            body = response.read(MAX_RESPONSE + 1)
+            if len(body) > MAX_RESPONSE:
+                raise BankError('SimpleFIN sent more data than FinCom expects. Try again later.')
+            return response.status, body
+    except urllib.error.HTTPError as error:
+        return error.code, b''
+    except (urllib.error.URLError, OSError) as error:
+        raise BankError('FinCom couldn’t reach SimpleFIN. Check the server’s internet connection, then try again.') from error
+
+
+def claim_url(token):
+    text = ''.join(str(token or '').split())
+    url = None
+    for decode in (base64.b64decode, base64.urlsafe_b64decode):
+        try:
+            url = decode(text + '=' * (-len(text) % 4)).decode('utf-8')
+            break
+        except (binascii.Error, UnicodeDecodeError, ValueError):
+            continue
+    parts = urlsplit(url or '')
+    if not text or parts.scheme != 'https' or not parts.hostname or parts.username or parts.password:
+        raise ValueError(BAD_TOKEN)
+    return url
+
+
+def split_access(access):
+    """The address without its credentials, and the Basic header that carries them instead."""
+    try:
+        parts = urlsplit(access.strip())
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        host = None
+    if not host or parts.scheme != 'https' or parts.username is None or parts.query or parts.fragment:
+        raise BankError('SimpleFIN sent an access address FinCom can’t use. Try again with a new setup token.')
+    host = f'[{host}]' if ':' in host else host
+    base = urlunsplit(('https', host + (f':{port}' if port else ''), parts.path.rstrip('/'), '', ''))
+    secret = f'{unquote(parts.username)}:{unquote(parts.password or "")}'.encode('utf-8')
+    return base, 'Basic ' + base64.b64encode(secret).decode('ascii')
+
+
+def clean(text, limit=MESSAGE_LIMIT):
+    """Bank text is shown in FinCom, so keep it short and printable. The browser escapes it too."""
+    text = re.sub(r'[\x00-\x1f\x7f]+', ' ', str(text or '')).strip()
+    return text[:limit]
+
+
+def cents(value):
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    if not amount.is_finite() or abs(amount) > Decimal('1000000000'):
+        return None
+    return int((amount * 100).to_integral_value())
+
+
+def read_accounts(body, zone):
+    """Turn an Account Set into the few facts FinCom keeps, and the messages to show."""
+    try:
+        data = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise BankError('SimpleFIN sent something FinCom couldn’t read. Try again later.') from error
+    if not isinstance(data, dict) or not isinstance(data.get('accounts'), list):
+        raise BankError('SimpleFIN sent something FinCom couldn’t read. Try again later.')
+    messages = [clean(error.get('msg')) for error in data.get('errlist') or [] if isinstance(error, dict)]
+    messages += [clean(error) for error in data.get('errors') or [] if isinstance(error, str)]
+    connections = {row.get('conn_id'): clean(row.get('name'), 120)
+                   for row in data.get('connections') or [] if isinstance(row, dict)}
+    accounts = []
+    for row in data['accounts']:
+        if not isinstance(row, dict) or not isinstance(row.get('id'), str) or not row['id']:
+            continue
+        org = row.get('org') if isinstance(row.get('org'), dict) else {}
+        try:
+            observed = datetime.fromtimestamp(int(row.get('balance-date')), zone).date().isoformat()
+        except (TypeError, ValueError, OverflowError, OSError):
+            observed = None
+        accounts.append({
+            'id': clean(row['id'], 200), 'name': clean(row.get('name'), 120) or 'Account',
+            'connection': connections.get(row.get('conn_id')) or clean(row.get('conn_name') or org.get('name'), 120),
+            'currency': clean(row.get('currency'), 20), 'balance': cents(row.get('balance')), 'date': observed,
+        })
+    return accounts, [message for message in messages if message]
+
+
+class BankSync:
+    def __init__(self, path, clock=time.time, http=https_request):
+        self.path = path
+        self.clock = clock
+        self.http = http
+        # One conversation with SimpleFIN at a time, so a press of Sync now can't overlap the morning sync.
+        self.lock = Lock()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(self.connect()) as db, db:
+            db.execute('CREATE TABLE IF NOT EXISTS connection (id INTEGER PRIMARY KEY CHECK (id = 1), access TEXT, '
+                       'connected REAL)')
+            db.execute('CREATE TABLE IF NOT EXISTS status (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT)')
+            db.execute('CREATE TABLE IF NOT EXISTS links (account TEXT PRIMARY KEY, target TEXT, flip INTEGER)')
+        os.chmod(path, 0o600)
+
+    def connect(self):
+        connection = sqlite3.connect(self.path, timeout=10)
+        # Deleted rows are overwritten, so disconnecting leaves no copy of the access address in the file.
+        connection.execute('PRAGMA secure_delete = ON')
+        return connection
+
+    def _access(self):
+        with closing(self.connect()) as db:
+            row = db.execute('SELECT access, connected FROM connection').fetchone()
+        return row
+
+    def connected(self):
+        return self._access() is not None
+
+    def status(self):
+        with closing(self.connect()) as db:
+            row = db.execute('SELECT data FROM status').fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def _save_status(self, **changes):
+        status = {**self.status(), **changes}
+        with closing(self.connect()) as db, db:
+            db.execute('INSERT OR REPLACE INTO status VALUES (1, ?)', (json.dumps(status),))
+        return status
+
+    def links(self):
+        with closing(self.connect()) as db:
+            return {account: {'target': target, 'flip': bool(flip)}
+                    for account, target, flip in db.execute('SELECT account, target, flip FROM links')}
+
+    def connect_token(self, token, zone):
+        """Trade a setup token for an access address, then read the accounts it opens."""
+        url = claim_url(token)
+        with self.lock:
+            status, body = self.http(url, 'POST')
+            if status == 403:
+                raise BankError('SimpleFIN didn’t accept this token, so it may have been used already. If you didn’t use '
+                                'it yourself, turn it off in SimpleFIN Bridge, because someone else may have claimed it.')
+            if status != 200:
+                raise BankError(f'SimpleFIN couldn’t finish connecting (error {status}). Try again with a new token later.')
+            access = body.decode('utf-8', 'replace').strip()
+            split_access(access)
+            with closing(self.connect()) as db, db:
+                db.execute('DELETE FROM links')
+                db.execute('DELETE FROM status')
+                db.execute('INSERT OR REPLACE INTO connection VALUES (1, ?, ?)', (access, self.clock()))
+            return self._fetch(zone)
+
+    def disconnect(self):
+        with self.lock, closing(self.connect()) as db, db:
+            db.execute('DELETE FROM connection')
+            db.execute('DELETE FROM links')
+            db.execute('DELETE FROM status')
+
+    def fetch(self, zone, manual=False):
+        with self.lock:
+            last = self.status().get('last_attempt')
+            if manual and last and self.clock() - last < MANUAL_GAP:
+                raise ValueError('FinCom checked SimpleFIN a few minutes ago. Try again in a few minutes.')
+            return self._fetch(zone)
+
+    def _fetch(self, zone):
+        found = self._access()
+        if found is None:
+            raise ValueError('Connect SimpleFIN first.')
+        base, header = split_access(found[0])
+        self._save_status(last_attempt=self.clock())
+        try:
+            status, body = self.http(base + '/accounts?balances-only=1&version=2', 'GET', {'Authorization': header})
+            if status == 403:
+                raise BankError('SimpleFIN refused FinCom. Access may have been turned off in SimpleFIN Bridge. '
+                                'Disconnect, then connect again with a new setup token.')
+            if status == 402:
+                raise BankError('SimpleFIN Bridge says your subscription needs attention. Check it on the SimpleFIN website.')
+            if status != 200:
+                raise BankError(f'SimpleFIN had a problem (error {status}). FinCom will try again later.')
+            accounts, messages = read_accounts(body, zone)
+        except BankError as error:
+            self._save_status(problem=str(error))
+            raise
+        self._save_status(problem=None, last_sync=self.clock(), accounts=accounts, messages=messages)
+        return accounts
+
+    def set_links(self, links, targets):
+        """`links` maps a SimpleFIN account id to {'target': ..., 'flip': ...}. An empty target unlinks it."""
+        if not isinstance(links, dict):
+            raise ValueError('Send a valid list of linked accounts.')
+        known = {account['id'] for account in self.status().get('accounts', [])}
+        chosen, rows = set(), []
+        for account, link in links.items():
+            if account not in known or not isinstance(link, dict):
+                raise ValueError('A bank account is no longer in SimpleFIN. Sync, then link it again.')
+            target, flip = link.get('target') or '', link.get('flip', False)
+            if not isinstance(target, str) or not isinstance(flip, bool) or (target and target not in targets):
+                raise ValueError('Choose a FinCom account that still exists.')
+            if not target:
+                continue
+            if target in chosen:
+                raise ValueError('Link each FinCom account to one bank account.')
+            chosen.add(target)
+            rows.append((account, target, int(flip)))
+        with closing(self.connect()) as db, db:
+            db.execute('DELETE FROM links')
+            db.executemany('INSERT INTO links VALUES (?, ?, ?)', rows)
+
+    def due(self, now):
+        """Once a day, from early morning, and again a few hours later if the first try failed."""
+        if not self.connected() or now.hour < SYNC_HOUR:
+            return False
+        status = self.status()
+        synced, tried = status.get('last_sync'), status.get('last_attempt')
+        if synced and datetime.fromtimestamp(synced, now.tzinfo).date() == now.date():
+            return False
+        return not tried or now.timestamp() - tried >= RETRY_GAP
+
+    def overview(self):
+        found = self._access()
+        if found is None:
+            return {'connected': False}
+        status, links = self.status(), self.links()
+        return {'connected': True, 'connected_at': found[1], 'last_sync': status.get('last_sync'),
+                'last_attempt': status.get('last_attempt'), 'problem': status.get('problem'),
+                'messages': status.get('messages', []), 'recorded_at': status.get('recorded_at'),
+                'accounts': [{**account, 'link': links.get(account['id'])} for account in status.get('accounts', [])]}
+
+    def note_recorded(self):
+        self._save_status(recorded_at=self.clock())
+
+
+def targets(state):
+    """FinCom accounts a bank account can feed, keyed the way links store them."""
+    found = {'spending': state['settings']['account']}
+    found.update({f"debt:{debt['id']}": debt['name'] for debt in state['debts'] if debt['active']})
+    found.update({f"cash:{account['id']}": account['name'] for account in state['cash_accounts'] if account['active']})
+    return found
+
+
+def record(history, observed, amount):
+    """Add a synced balance unless FinCom already knows something newer. Returns (history, changed)."""
+    latest = max(history, key=lambda point: point['date'], default=None)
+    if latest and observed < latest['date']:
+        return history, False
+    if latest and latest['amount'] == amount:
+        if latest['date'] == observed:
+            return history, False
+        if latest.get('source') == SOURCE:
+            # The same balance seen again just moves forward, so history keeps one entry per balance.
+            return sorted([point for point in history if point is not latest] + [{**latest, 'date': observed}],
+                          key=lambda point: point['date']), True
+    point = {'date': observed, 'amount': amount, 'source': SOURCE, 'notes': ''}
+    return sorted([p for p in history if p['date'] != observed] + [point], key=lambda p: p['date']), True
+
+
+def apply_balances(state, accounts, links, today):
+    """A copy of the workspace with linked balances recorded, and the names of the accounts that changed."""
+    updated = deepcopy(state)
+    changed = []
+    for account in accounts:
+        link = links.get(account['id'])
+        if not link or account['balance'] is None or not account['date'] or account['currency'] not in {'USD', ''}:
+            continue
+        observed = min(account['date'], today.isoformat())
+        balance = -account['balance'] if link['flip'] else account['balance']
+        kind, _, identifier = link['target'].partition(':')
+        if kind == 'spending':
+            settings = updated['settings']
+            if (settings['cash_as_of'] or '') > observed or (settings['cash_as_of'], settings['cash']) == (observed, balance):
+                continue
+            settings.update(cash=balance, cash_as_of=observed)
+            changed.append(settings['account'])
+            continue
+        records = updated['debts'] if kind == 'debt' else updated['cash_accounts'] if kind == 'cash' else []
+        target = next((row for row in records if row['id'] == identifier and row['active']), None)
+        if target is None:
+            continue
+        # Banks report a card's debt as a negative balance. FinCom records what you owe as a positive one.
+        amount = -balance if kind == 'debt' else balance
+        target['history'], moved = record(target['history'], observed, amount)
+        if moved:
+            changed.append(target['name'])
+    return updated, changed

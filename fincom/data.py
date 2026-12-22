@@ -79,8 +79,10 @@ class Store:
             revision, data = connection.execute('SELECT revision, data FROM fincom WHERE id = 1').fetchone()
         return {**migrate(loads(data)), 'revision': revision}
 
-    def write(self, revision, state, *, action='', subject='', now=None):
-        return self._replace(revision, state, action=action, subject=subject, now=now)
+    def write(self, revision, state, *, action='', subject='', now=None, merge=False):
+        """With merge, a change right after another of the same action shares its history entry, so a daily
+        bank sync doesn't push people's own changes out of the version history."""
+        return self._replace(revision, state, action=action, subject=subject, now=now, merge=merge)
 
     def restore(self, revision, state, today, now=None):
         return self._replace(revision, state, recovery_date=today.isoformat(), action='restore', now=now)
@@ -116,7 +118,7 @@ class Store:
         with closing(self.connect()) as connection:
             return connection.execute('SELECT 1 FROM recovery WHERE id = 1').fetchone() is not None
 
-    def _replace(self, revision, state, recovery_date=None, action='', subject='', now=None):
+    def _replace(self, revision, state, recovery_date=None, action='', subject='', now=None, merge=False):
         content = {key: value for key, value in state.items() if key != 'revision'}
         now = now or datetime.now().astimezone()
         with closing(self.connect()) as connection, connection:
@@ -126,7 +128,12 @@ class Store:
                 raise Conflict('FinCom changed in another session. Reload and try again.')
             if recovery_date:
                 connection.execute('INSERT OR REPLACE INTO recovery VALUES (1, ?, ?)', (recovery_date, prior[0]))
-            if revision > 0:
+            last = connection.execute('SELECT revision, action FROM history ORDER BY revision DESC LIMIT 1').fetchone()
+            # Every other change adds its own entry, so a matching latest entry means nothing came in between.
+            if merge and last and last[1] == action:
+                connection.execute('UPDATE history SET saved_at = ?, subject = ? WHERE revision = ?',
+                                   (now.isoformat(timespec='seconds'), subject[:120], last[0]))
+            elif revision > 0:
                 connection.execute('INSERT OR REPLACE INTO history VALUES (?, ?, ?, ?, ?)',
                                    (revision, now.isoformat(timespec='seconds'), action, subject[:120], prior[0]))
                 connection.execute('DELETE FROM history WHERE revision <= ?', (revision - HISTORY_LIMIT,))

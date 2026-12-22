@@ -18,6 +18,8 @@ def png_size(data):
 
 
 class HomeScreenTest(ServerTest):
+    locals().update({name: None for name in dir(ServerTest) if name.startswith('test_')})
+
     def get(self, path):
         connection = HTTPConnection('127.0.0.1', self.server.server_port, timeout=5)
         connection.request('GET', path)
@@ -53,6 +55,8 @@ class HomeScreenTest(ServerTest):
 
 
 class BackupReminderTest(ServerTest):
+    locals().update({name: None for name in dir(ServerTest) if name.startswith('test_')})
+
     def test_downloading_a_backup_is_remembered(self):
         self.assertIsNone(self.request('GET', '/api/view')[1]['last_backup'])
         self.request('GET', '/api/backup/recovery')

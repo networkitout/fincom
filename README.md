@@ -75,6 +75,18 @@ Put settings in a file named `.env`. [.env.example](.env.example) lists them all
 
 An imported workbook can include estimates and open verification items. Check the referenced statements and log actual amounts as they post. **After listed items** is the selected deposit less tracked commitments. Add one-time reserves for expenses you want included in a pay period.
 
+## Sync balances from your banks
+
+FinCom can fill in balances each morning through [SimpleFIN Bridge](https://beta-bridge.simplefin.org/), a paid service (about $15 a year) that reads your accounts for you. FinCom only reads balances. It never sees your bank passwords, can't move money, and doesn't download transactions.
+
+1. In SimpleFIN Bridge, sign up and connect your banks. Then create a setup token for a new app.
+2. In FinCom, open **Settings → Bank sync**, paste the token, and choose **Connect**. A token works once: FinCom swaps it for a private connection. If SimpleFIN says the token was already used and you didn't use it, turn it off in SimpleFIN Bridge.
+3. For each bank account, choose the FinCom debt, cash account, or spending account it fills in, then **Save links**. Each row shows what FinCom will record. Banks usually report a card's debt as a negative balance, which FinCom records as what you owe. If a card shows as a credit instead, tick **Flip sign**.
+
+FinCom checks SimpleFIN once each morning from 6:00, tries again a few hours later if that fails, and **Sync now** checks right away. A balance you typed with a later date is kept. A balance that hasn't changed moves forward instead of adding a new entry. Syncs appear in **Settings → Version history** as **Bank balances synced**, and syncs with nothing else in between share one entry, so **Revert to before this** undoes them together. Problems SimpleFIN reports, such as a bank that needs you to sign in again, show in the panel; fix those in SimpleFIN Bridge.
+
+The connection lives in its own file beside the database, such as `fincom.bank.sqlite3`, readable only by FinCom. Backups don't include it, so a restore or a move to a new server means connecting again with a new token. **Disconnect** forgets the connection; to stop SimpleFIN sharing your data completely, also remove the app in SimpleFIN Bridge. FinCom contacts SimpleFIN over HTTPS and checks its certificate. That is the only time FinCom connects to the internet.
+
 ## Back up the database
 
 In **Settings → Backup and restore**, select **Download backup**. Settings shows when you last downloaded one. After 30 days, Overview reminds you; **Not now** hides the reminder for 14 days in that browser. Set `FINCOM_BACKUP_REMINDER_DAYS` to change the 30, or to 0 to turn the reminder off when a scheduled job already copies the backups folder to another disk. The full JSON backup includes private account names, notes, and figures. To restore, choose **Restore from backup**, preview the counts, and confirm **Replace workspace**. FinCom keeps a downloadable copy of the workspace from immediately before the latest restore.

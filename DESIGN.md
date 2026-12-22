@@ -126,6 +126,10 @@ When saved values carry a date, put one `recordDateField()` in the status bar in
 
 Dashed means FinCom assumed it. Only a stamp the person just caused animates.
 
+### Linking outside accounts
+
+When records from another service feed FinCom accounts, as in Bank sync, show one row per outside account: its name and latest figure on the left, the FinCom account to fill in on the right, and a line saying exactly what FinCom will record. Update that line as choices change, and save all the links with one button.
+
 ### Consolidation review
 
 When recording several loan-funded payments, use one dialog with a fieldset for each card. Show the remaining balance on each card and keep the unused proceeds visible in the total. Review the complete batch before saving it. Reuse the same read-only receipt in Debt tracker and Overview. Keep the change together for Undo so that a single payment cannot be removed independently from the funding record.

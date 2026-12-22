@@ -693,6 +693,7 @@ function settingsPage() {
         </section>
       </div>
     </div>
+    ${bankPanel()}
     ${securityPanel()}
     ${connectorPanel()}
     ${historyPanel()}`;
@@ -777,6 +778,7 @@ async function load() {
     query.set('bill_reviews', '1');
     query.set('history', '1');
     query.set('security', '1');
+    query.set('bank', '1');
   }
   if (page === 'payoff') {
     query.set('payoff', '1');
@@ -1397,6 +1399,7 @@ const messages = {
   'quick-edit': 'Details updated.',
   consolidate: 'Consolidation recorded. Card payments are under Other funding.',
   balance: 'Balance saved.',
+  'bank-sync': 'Bank balances synced.',
   'restore-plan': 'Payment plan restored.',
 };
 
@@ -1407,6 +1410,10 @@ async function submit(event) {
   const {form: action, id, debtId, paymentId} = submitted.dataset;
   if (action in signInForms) {
     submitSignIn(submitted);
+    return;
+  }
+  if (action in bankForms) {
+    submitBank(submitted);
     return;
   }
   const submitButton = submitted.querySelector('button[type=submit]');

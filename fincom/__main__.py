@@ -2,14 +2,18 @@ import argparse
 import ipaddress
 import json
 import os
+import sqlite3
 import sys
+import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 from .auth import COOKIE, SESSION_SECONDS, Auth, Locked, NotReady, WrongPassword, auth_path, set_from_terminal
+from .banksync import BankError, BankSync, apply_balances, bank_path, targets
 from .backup import MAX_BACKUP, make_backup, read_backup
 from .data import Conflict, Store, mutate, subject
 from .planning import dashboard, future_income_plan, payoff_plan, projected_load, review_backlog, strategy_export
@@ -20,7 +24,7 @@ STATIC = Path(__file__).resolve().parent.parent / 'static'
 FILES = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'), '/theme.js': ('theme.js', 'text/javascript'),
          '/tables.js': ('tables.js', 'text/javascript'), '/billpay.js': ('billpay.js', 'text/javascript'),
          '/consolidation.js': ('consolidation.js', 'text/javascript'),
-         '/signin.js': ('signin.js', 'text/javascript'),
+         '/signin.js': ('signin.js', 'text/javascript'), '/banksync.js': ('banksync.js', 'text/javascript'),
          '/directory.js': ('directory.js', 'text/javascript'), '/debts.js': ('debts.js', 'text/javascript'),
          '/styles.css': ('styles.css', 'text/css'), '/favicon.svg': ('favicon.svg', 'image/svg+xml'),
          '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json'),
@@ -170,6 +174,8 @@ class Handler(BaseHTTPRequestHandler):
                 response['bill_reviews_aged'] = {'count': backlog['aged'], 'window_days': backlog['window_days']}
             if query.get('history') == ['1']:
                 response['history'] = self.server.store.history()
+            if query.get('bank') == ['1']:
+                response['bank'] = self.server.bank.overview()
             if query.get('security') == ['1']:
                 response['security'] = self.server.auth.overview(self.session_token())
             if query.get('payoff') == ['1']:
@@ -234,6 +240,9 @@ class Handler(BaseHTTPRequestHandler):
                     '/api/connector-key', '/api/connector-key/remove'}:
             self.handle_sign_in(path)
             return
+        if path in BANK_PATHS:
+            self.handle_bank(path)
+            return
         if path not in {'/api/import', '/api/mutate', '/api/backup/preview', '/api/backup/restore'}:
             self.send_json(404, {'error': 'That FinCom action is unavailable.'})
             return
@@ -273,6 +282,31 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {'revision': written['revision'], 'import': written['import']})
         except Conflict as error:
             self.send_json(409, {'error': str(error)})
+        except (json.JSONDecodeError, UnicodeError):
+            self.send_json(400, {'error': 'Send a valid FinCom request.'})
+        except ValueError as error:
+            self.send_json(400, {'error': str(error)})
+
+    def handle_bank(self, path):
+        bank, zone = self.server.bank, self.server.zone
+        try:
+            request = json.loads(self.read_payload(64 * 1024)) if path in {'/api/bank/connect', '/api/bank/links'} else {}
+            if not isinstance(request, dict):
+                raise ValueError('Send a valid FinCom request.')
+            if path == '/api/bank/connect':
+                bank.connect_token(request.get('token'), zone)
+                self.send_json(200, {'recorded': []})
+            elif path == '/api/bank/disconnect':
+                bank.disconnect()
+                self.send_json(200, {})
+            else:
+                if path == '/api/bank/links':
+                    bank.set_links(request.get('links'), targets(self.server.store.read()))
+                else:
+                    bank.fetch(zone, manual=True)
+                self.send_json(200, {'recorded': record_bank_balances(self.server, self.now())})
+        except BankError as error:
+            self.send_json(502, {'error': str(error)})
         except (json.JSONDecodeError, UnicodeError):
             self.send_json(400, {'error': 'Send a valid FinCom request.'})
         except ValueError as error:
@@ -338,6 +372,41 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, {'revision': written['revision']})
 
 
+BANK_PATHS = {'/api/bank/connect', '/api/bank/links', '/api/bank/sync', '/api/bank/disconnect'}
+
+
+def record_bank_balances(server, now):
+    """Write the latest fetched balances of linked accounts into the workspace. Returns the names that changed."""
+    bank = server.bank
+    accounts, links = bank.status().get('accounts', []), bank.links()
+    for _ in range(3):
+        state = server.store.read()
+        updated, changed = apply_balances(state, accounts, links, now.date())
+        if not changed:
+            return []
+        try:
+            subject = ', '.join(changed) if len(changed) <= 3 else f'{len(changed)} accounts'
+            server.store.write(state['revision'], updated, action='bank-sync', subject=subject, now=now, merge=True)
+            bank.note_recorded()
+            return changed
+        except Conflict:
+            continue
+    return []
+
+
+def sync_banks_daily(server):
+    """Runs beside the web server. Errors are kept for Settings to show and never stop FinCom."""
+    while True:
+        try:
+            now = datetime.now(server.zone)
+            if server.bank.due(now):
+                server.bank.fetch(server.zone)
+                record_bank_balances(server, now)
+        except (BankError, ValueError, OSError, sqlite3.Error):
+            pass
+        time.sleep(15 * 60)
+
+
 def reminder_days(value):
     """Days between downloaded backups before FinCom reminds you. 0 turns the reminder off."""
     try:
@@ -380,6 +449,8 @@ def main():
         server.zone = zone
         server.allowed_hosts = allowed_hosts(os.getenv('FINCOM_ALLOWED_HOSTS', ''))
         server.backup_reminder_days = reminder_days(os.getenv('FINCOM_BACKUP_REMINDER_DAYS', ''))
+        server.bank = BankSync(bank_path(args.database))
+        Thread(target=sync_banks_daily, args=(server,), daemon=True).start()
         print(f'FinCom is listening on port {server.server_port}.', flush=True)
         if not auth.ready():
             print('Set a password to use FinCom: python -m fincom --set-password', flush=True)

@@ -1,0 +1,284 @@
+import base64
+import json
+import stat
+from datetime import date, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from zoneinfo import ZoneInfo
+
+from fincom.banksync import (BankError, BankSync, SOURCE, apply_balances, claim_url, https_request, read_accounts,
+                             record, split_access, targets)
+from fincom.data import Store, empty, mutate
+from test_server import ServerTest
+
+ZONE = ZoneInfo('America/New_York')
+TODAY = date(2026, 12, 22)
+ACCESS = 'https://user123:pass456@bridge.example/simplefin'
+TOKEN = base64.b64encode(b'https://bridge.example/simplefin/claim/abc').decode()
+
+
+def stamp(day, hour=12):
+    return int(datetime(day.year, day.month, day.day, hour, tzinfo=ZONE).timestamp())
+
+
+def account_set(*rows, errlist=(), errors=()):
+    return json.dumps({'errlist': list(errlist), 'errors': list(errors),
+                       'connections': [{'conn_id': 'C1', 'name': 'Sample Bank', 'org_id': 'O1', 'sfin_url': 'https://x'}],
+                       'accounts': [{'conn_id': 'C1', 'currency': 'USD', 'balance-date': stamp(TODAY), **row}
+                                    for row in rows]}).encode()
+
+
+class FakeBridge:
+    def __init__(self):
+        self.calls = []
+        self.claim = (200, ACCESS.encode())
+        self.accounts = (200, account_set({'id': 'card', 'name': 'Card', 'balance': '-1500.25'},
+                                          {'id': 'check', 'name': 'Checking', 'balance': '2400.00'}))
+
+    def __call__(self, url, method='GET', headers=None):
+        self.calls.append((method, url, headers))
+        return self.claim if method == 'POST' else self.accounts
+
+
+class Clock:
+    now = float(stamp(TODAY, 9))
+
+    def __call__(self):
+        return self.now
+
+
+class BankCase(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / 'fincom.bank.sqlite3'
+        self.bridge, self.clock = FakeBridge(), Clock()
+        self.bank = BankSync(self.path, clock=self.clock, http=self.bridge)
+
+
+class TokenTest(BankCase):
+    def test_a_setup_token_is_a_base64_https_address(self):
+        self.assertEqual(claim_url(f' {TOKEN[:10]}\n{TOKEN[10:]} '), 'https://bridge.example/simplefin/claim/abc')
+        for bad in ('', 'not a token', base64.b64encode(b'http://bridge.example/claim').decode(),
+                    base64.b64encode(b'https://a:b@bridge.example/claim').decode(), None, 42):
+            with self.subTest(token=bad), self.assertRaises(ValueError):
+                claim_url(bad)
+
+    def test_the_access_address_becomes_a_basic_header(self):
+        base, header = split_access(ACCESS + '/')
+        self.assertEqual(base, 'https://bridge.example/simplefin')
+        self.assertEqual(base64.b64decode(header.split()[1]), b'user123:pass456')
+        for bad in ('http://u:p@bridge.example/simplefin', 'https://bridge.example/simplefin', 'nonsense',
+                    'https://u:p@bridge.example/simplefin?x=1'):
+            with self.subTest(access=bad), self.assertRaises(BankError):
+                split_access(bad)
+
+    def test_plain_http_is_never_used(self):
+        with self.assertRaises(BankError):
+            https_request('http://bridge.example/simplefin/accounts')
+
+
+class ConnectionTest(BankCase):
+    def test_connecting_claims_once_and_keeps_the_address_private(self):
+        accounts = self.bank.connect_token(TOKEN, ZONE)
+        self.assertEqual([(a['id'], a['balance'], a['connection']) for a in accounts],
+                         [('card', -150025, 'Sample Bank'), ('check', 240000, 'Sample Bank')])
+        (claim, _, _), (_, url, headers) = self.bridge.calls
+        self.assertEqual(claim, 'POST')
+        self.assertEqual(url, 'https://bridge.example/simplefin/accounts?balances-only=1&version=2')
+        self.assertNotIn('user123', url)
+        self.assertTrue(headers['Authorization'].startswith('Basic '))
+        self.assertNotIn('pass456', json.dumps(self.bank.overview()))
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+
+    def test_a_used_token_warns_that_it_may_be_compromised(self):
+        self.bridge.claim = (403, b'')
+        with self.assertRaisesRegex(BankError, 'someone else may have claimed it'):
+            self.bank.connect_token(TOKEN, ZONE)
+        self.assertFalse(self.bank.connected())
+
+    def test_refusals_are_kept_for_settings_to_show(self):
+        self.bank.connect_token(TOKEN, ZONE)
+        for status, words in ((403, 'turned off'), (402, 'subscription'), (500, 'error 500')):
+            self.bridge.accounts = (status, b'')
+            self.clock.now += 3600
+            with self.subTest(status=status), self.assertRaisesRegex(BankError, words):
+                self.bank.fetch(ZONE)
+            self.assertIn(words, self.bank.overview()['problem'])
+        self.bridge.accounts = (200, b'{"not": "an account set"}')
+        with self.assertRaises(BankError):
+            self.bank.fetch(ZONE)
+
+    def test_bank_messages_are_cleaned_and_shown(self):
+        body = account_set({'id': 'a', 'name': 'A\x00\nB', 'balance': '1.005'},
+                           {'id': 'b', 'name': 'B', 'balance': 'NaN'}, {'name': 'no id', 'balance': '1'},
+                           errlist=[{'code': 'con.auth', 'msg': 'Sign in again\x1b[31m' + 'x' * 500}], errors=['Old style'])
+        accounts, messages = read_accounts(body, ZONE)
+        self.assertEqual([(a['name'], a['balance']) for a in accounts], [('A B', 100), ('B', None)])
+        self.assertEqual(len(messages[0]), 300)
+        self.assertNotIn('\x1b', messages[0])
+        self.assertEqual(messages[1], 'Old style')
+
+    def test_sync_now_waits_a_few_minutes_between_presses(self):
+        self.bank.connect_token(TOKEN, ZONE)
+        with self.assertRaisesRegex(ValueError, 'few minutes'):
+            self.bank.fetch(ZONE, manual=True)
+        self.clock.now += 301
+        self.bank.fetch(ZONE, manual=True)
+
+    def test_links_name_real_accounts_once_each(self):
+        self.bank.connect_token(TOKEN, ZONE)
+        known = {'debt:d1': 'Card', 'spending': 'Checking'}
+        self.bank.set_links({'card': {'target': 'debt:d1', 'flip': False}, 'check': {'target': ''}}, known)
+        self.assertEqual(self.bank.links(), {'card': {'target': 'debt:d1', 'flip': False}})
+        for links in ({'gone': {'target': 'spending'}}, {'card': {'target': 'debt:other'}},
+                      {'card': {'target': 'spending'}, 'check': {'target': 'spending'}}, {'card': {'target': 'spending', 'flip': 'yes'}}, []):
+            with self.subTest(links=links), self.assertRaises(ValueError):
+                self.bank.set_links(links, known)
+
+    def test_disconnecting_forgets_everything(self):
+        self.bank.connect_token(TOKEN, ZONE)
+        self.bank.set_links({'card': {'target': 'spending'}}, {'spending': 'Checking'})
+        self.bank.disconnect()
+        self.assertEqual(self.bank.overview(), {'connected': False})
+        self.assertEqual(self.bank.links(), {})
+        self.assertNotIn(b'pass456', self.path.read_bytes())
+
+    def test_it_syncs_once_a_morning_and_retries_later_after_a_failure(self):
+        self.assertFalse(self.bank.due(datetime(2026, 12, 22, 9, tzinfo=ZONE)))
+        self.bank.connect_token(TOKEN, ZONE)
+        self.assertFalse(self.bank.due(datetime(2026, 12, 22, 10, tzinfo=ZONE)))
+        self.assertFalse(self.bank.due(datetime(2026, 12, 23, 5, tzinfo=ZONE)))
+        self.assertTrue(self.bank.due(datetime(2026, 12, 23, 6, tzinfo=ZONE)))
+        self.clock.now = stamp(date(2026, 12, 23), 6)
+        self.bridge.accounts = (500, b'')
+        with self.assertRaises(BankError):
+            self.bank.fetch(ZONE)
+        self.assertFalse(self.bank.due(datetime(2026, 12, 23, 8, tzinfo=ZONE)))
+        self.assertTrue(self.bank.due(datetime(2026, 12, 23, 9, 1, tzinfo=ZONE)))
+
+
+def workspace():
+    state = empty(TODAY)
+    mutate(state, 'debt', dict(name='Card', kind='revolving', scope='paycheck', active=True, apr=2499, apr_verified=True, minimum=4000,
+                               regular=10000, cadence='Monthly', balance=160000, balance_date='2026-12-01'), TODAY)
+    mutate(state, 'cash-account', dict(name='Savings', active=True, balance=50000, balance_date='2026-12-01'), TODAY)
+    return state
+
+
+def bank_account(identifier, balance, day='2026-12-22', currency='USD'):
+    return {'id': identifier, 'name': identifier, 'connection': 'Bank', 'currency': currency, 'balance': balance, 'date': day}
+
+
+class ApplyTest(TestCase):
+    def setUp(self):
+        self.state = workspace()
+        self.card, self.savings = self.state['debts'][0]['id'], self.state['cash_accounts'][0]['id']
+
+    def apply(self, accounts, links, state=None):
+        return apply_balances(state or self.state, accounts, links, TODAY)
+
+    def test_a_card_reported_as_negative_is_recorded_as_owed(self):
+        updated, changed = self.apply([bank_account('a', -150025)], {'a': {'target': f'debt:{self.card}', 'flip': False}})
+        self.assertEqual(changed, ['Card'])
+        self.assertEqual(updated['debts'][0]['history'][-1], {'date': '2026-12-22', 'amount': 150025, 'source': SOURCE, 'notes': ''})
+        self.assertEqual(self.state['debts'][0]['history'][-1]['amount'], 160000, 'The original is left alone.')
+        flipped, _ = self.apply([bank_account('a', 150025)], {'a': {'target': f'debt:{self.card}', 'flip': True}})
+        self.assertEqual(flipped['debts'][0]['history'][-1]['amount'], 150025)
+
+    def test_cash_and_the_spending_account(self):
+        links = {'s': {'target': f'cash:{self.savings}', 'flip': False}, 'c': {'target': 'spending', 'flip': False}}
+        updated, changed = self.apply([bank_account('s', 52000), bank_account('c', 240000, '2026-12-21')], links)
+        self.assertEqual(sorted(changed), ['Savings', 'Spending account'])
+        self.assertEqual(updated['cash_accounts'][0]['history'][-1]['amount'], 52000)
+        self.assertEqual((updated['settings']['cash'], updated['settings']['cash_as_of']), (240000, '2026-12-21'))
+        again, changed = self.apply([bank_account('c', 240000, '2026-12-21')], links, updated)
+        self.assertEqual(changed, [])
+
+    def test_a_newer_balance_entered_by_hand_is_kept(self):
+        mutate(self.state, 'balance', {'id': self.card, 'amount': 90000, 'date': '2026-12-22'}, TODAY)
+        _, changed = self.apply([bank_account('a', -150025, '2026-12-21')], {'a': {'target': f'debt:{self.card}', 'flip': False}})
+        self.assertEqual(changed, [])
+
+    def test_an_unchanged_balance_moves_forward_instead_of_piling_up(self):
+        history = [{'date': '2026-12-20', 'amount': 500, 'source': SOURCE, 'notes': ''}]
+        moved, changed = record(history, '2026-12-22', 500)
+        self.assertEqual((moved, changed), ([{'date': '2026-12-22', 'amount': 500, 'source': SOURCE, 'notes': ''}], True))
+        self.assertEqual(record(moved, '2026-12-22', 500), (moved, False))
+        manual = [{'date': '2026-12-20', 'amount': 500, 'source': 'Manual update', 'notes': ''}]
+        self.assertEqual(len(record(manual, '2026-12-22', 500)[0]), 2, 'A typed balance stays in history.')
+
+    def test_what_is_skipped(self):
+        link = {'target': f'debt:{self.card}', 'flip': False}
+        for account in (bank_account('a', None), bank_account('a', -100, None), bank_account('a', -100, currency='CAD')):
+            with self.subTest(account=account):
+                self.assertEqual(self.apply([account], {'a': link})[1], [])
+        self.assertEqual(self.apply([bank_account('b', -100)], {'a': link})[1], [])
+        self.state['debts'][0]['active'] = False
+        self.assertEqual(self.apply([bank_account('a', -100)], {'a': link})[1], [])
+        self.assertNotIn(f'debt:{self.card}', targets(self.state))
+
+    def test_a_date_after_today_counts_as_today(self):
+        updated, _ = self.apply([bank_account('a', -100, '2026-12-23')], {'a': {'target': f'debt:{self.card}', 'flip': False}})
+        self.assertEqual(updated['debts'][0]['history'][-1]['date'], '2026-12-22')
+
+
+class MergedHistoryTest(TestCase):
+    def test_back_to_back_syncs_share_one_entry(self):
+        with TemporaryDirectory() as folder:
+            store = Store(Path(folder) / 'fincom.sqlite3', TODAY)
+            state = store.write(0, workspace(), action='import')
+            state = store.write(state['revision'], {**state, 'import': 'a'}, action='quick-edit')
+            for change in ('b', 'c', 'd'):
+                state = store.write(state['revision'], {**state, 'import': change}, action='bank-sync', subject=change, merge=True)
+            history = store.history()
+            self.assertEqual([(row['action'], row['subject']) for row in history], [('bank-sync', 'd'), ('quick-edit', '')])
+            self.assertEqual(store.version(history[0]['revision'])[1]['import'], 'a', 'Reverting undoes every sync in the run.')
+            state = store.write(state['revision'], {**state, 'import': 'e'}, action='quick-edit')
+            store.write(state['revision'], {**state, 'import': 'f'}, action='bank-sync', merge=True)
+            self.assertEqual([row['action'] for row in store.history()], ['bank-sync', 'quick-edit', 'bank-sync', 'quick-edit'])
+
+
+class BankServerTest(ServerTest):
+    # Only the tests below; ServerTest's own run in test_server.
+    locals().update({name: None for name in dir(ServerTest) if name.startswith('test_')})
+
+    def setUp(self):
+        super().setUp()
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.bridge = FakeBridge()
+        self.server.bank = BankSync(Path(temp.name) / 'fincom.bank.sqlite3', clock=Clock(), http=self.bridge)
+        state = self.server.store.read()
+        mutate(state, 'debt', dict(name='Card', kind='revolving', scope='paycheck', active=True, apr=2499, apr_verified=True, minimum=4000,
+                                   regular=10000, cadence='Monthly', balance=160000, balance_date='2026-12-01'), TODAY)
+        self.server.store.write(state['revision'], state)
+        self.card = self.server.store.read()['debts'][0]['id']
+
+    def post(self, path, body=None):
+        return self.request('POST', path, body or {}, {'Content-Type': 'application/json', 'X-FinCom-Request': '1'})
+
+    def test_connect_link_and_record(self):
+        self.assertEqual(self.request('GET', '/api/view?bank=1')[1]['bank'], {'connected': False})
+        self.assertEqual(self.post('/api/bank/connect', {'token': TOKEN})[0], 200)
+        bank = self.request('GET', '/api/view?bank=1')[1]['bank']
+        self.assertEqual([row['id'] for row in bank['accounts']], ['card', 'check'])
+        self.assertNotIn('pass456', json.dumps(bank))
+        status, body = self.post('/api/bank/links', {'links': {'card': {'target': f'debt:{self.card}', 'flip': False}}})
+        self.assertEqual((status, body), (200, {'recorded': ['Card']}))
+        state = self.server.store.read()
+        self.assertEqual(state['debts'][0]['history'][-1]['amount'], 150025)
+        self.assertEqual(self.server.store.history()[0]['action'], 'bank-sync')
+        self.assertEqual(self.post('/api/bank/sync')[0], 400, 'Sync now waits a few minutes.')
+        self.assertEqual(self.post('/api/bank/disconnect')[0], 200)
+        self.assertNotIn('bank', json.dumps(self.server.store.read()).replace('bank-sync', ''))
+
+    def test_bad_tokens_and_refusals_are_explained(self):
+        status, body = self.post('/api/bank/connect', {'token': 'nope'})
+        self.assertEqual(status, 400)
+        self.bridge.claim = (403, b'')
+        status, body = self.post('/api/bank/connect', {'token': TOKEN})
+        self.assertEqual(status, 502)
+        self.assertIn('claimed', body['error'])
+        self.assertEqual(self.post('/api/bank/links', {'links': {'unknown': {'target': 'spending'}}})[0], 400)
