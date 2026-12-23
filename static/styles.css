@@ -299,7 +299,8 @@ dialog::backdrop { background: #141b3b70; }
 @media (max-width: 760px) {
   .overview-grid, .layout-two { grid-template-columns: minmax(0, 1fr); }
   .overview-grid .hero { grid-row: 1; }
-  .overview-grid .table-panel { grid-row: 2; }
+  .overview-grid .table-panel, .overview-grid .cash-panel { grid-row: 2; }
+  .overview-grid:has(.cash-panel) .table-panel { grid-row: 3; }
   .summary-card { min-height: 158px; }
   .summary-card .button { margin-top: 4px; }
   .account-icon { display: grid; }
@@ -411,10 +412,11 @@ dialog::backdrop { background: #141b3b70; }
 .topbar-tools { display: flex; align-items: center; gap: 12px; }
 [hidden] { display: none !important; }
 .budget-line {
-  display: flex; flex-wrap: wrap; gap: 3px 12px; padding: 8px 11px; margin: 0 20px 12px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; padding: 8px 11px; margin: 0 20px 12px;
   color: var(--accent-dark); background: var(--accent-light); border-radius: 6px; font-size: 12px;
 }
 .budget-line span:first-child { font-weight: 700; }
+.budget-line .button { min-height: 22px; }
 .forecast-totals { display: flex; flex-wrap: wrap; gap: 8px 20px; color: var(--muted); font-size: 13px; }
 .forecast-totals strong { color: var(--ink); font-variant-numeric: tabular-nums; }
 details > summary { font-size: 13px; font-weight: 700; cursor: pointer; color: var(--accent-dark); }
@@ -719,6 +721,23 @@ dialog .callout { margin-bottom: 0; }
 @media (max-width: 480px) {
   .transfer-fields > .form-grid { grid-template-columns: minmax(0, 1fr); }
   .transfer-periods { gap: var(--space-1); font-size: var(--text-xs); }
+}
+
+/* What the bank shows, on Overview */
+.overview-grid .cash-panel { grid-column: 1 / -1; min-width: 0; }
+.cash-panel .panel-head { flex-wrap: wrap; }
+.cash-panel .mini-metrics { padding-top: var(--space-2); }
+.cash-note { margin: 0; padding: 0 20px 18px; color: var(--muted); font-size: var(--text-sm); line-height: 1.5; }
+.bank-match { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin-top: var(--space-1); font-size: var(--text-sm); }
+.bank-match p { margin: 0; color: var(--green); }
+.bank-match .meta { display: block; }
+.bank-match.missing p { color: var(--amber); font-weight: 650; }
+.bank-match .button { min-height: 27px; padding-inline: 7px; font-size: var(--text-xs); }
+.bank-match .button.link { padding-inline: 2px; color: var(--muted); }
+.bank-match .button:not(.link) { color: var(--accent-dark); border-color: var(--accent); background: var(--surface); }
+
+@media (max-width: 540px) {
+  .cash-panel .mini-metrics, .cash-note { padding-inline: 13px; }
 }
 
 /* Bank sync: one row per bank account, with the FinCom account it fills in */

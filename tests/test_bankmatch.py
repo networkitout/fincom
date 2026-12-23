@@ -1,0 +1,242 @@
+import json
+from datetime import date
+from unittest import TestCase
+
+from fincom.backup import check_workspace
+from fincom.bankmatch import reference, review, words
+from fincom.data import empty, mutate
+from fincom.planning import cash_outlook, schedule
+
+TODAY = date(2026, 12, 22)      # The pay period runs December 11 through December 24.
+
+
+class Bank:
+    """A small workspace, with bank accounts `check` for spending, and one for each debt."""
+
+    def __init__(self, cash=100000, as_of='2026-12-22'):
+        self.state = empty(TODAY)
+        self.state['settings'].update(anchor='2026-12-11', income=200000, cash=cash, cash_as_of=as_of)
+        self.links = {'check': {'target': 'spending', 'flip': False}}
+        self.rows = [self.row('check', '2026-10-01', 200000, 'PAYROLL')]
+
+    def row(self, account, day, amount, text, identifier=None):
+        return {'account': account, 'id': identifier or f'{account}-{day}-{amount}-{text}', 'date': day, 'amount': amount, 'text': text}
+
+    def bill(self, name, day, amount, minimum=None, autopay='no', expense=False, starts='2026-12-11'):
+        mutate(self.state, 'bill', dict(name=name, category='Utilities', scope='paycheck', due_day=day, planned_day=day, typical=amount,
+                                        minimum=minimum, autopay=autopay, movable=False, active=True), date.fromisoformat(starts))
+        self.state['bills'][-1]['starts_on'] = starts
+        return self.state['bills'][-1]['id']
+
+    def card(self, name, bill):
+        mutate(self.state, 'debt', dict(name=name, kind='revolving', scope='paycheck', active=True, apr=2499, apr_verified=True,
+                                        minimum=None, regular=None, cadence='Monthly', balance=160000, balance_date='2026-12-01'), TODAY)
+        debt = self.state['debts'][-1]
+        debt['bill_id'] = bill
+        self.links[name] = {'target': f"debt:{debt['id']}", 'flip': False}
+
+    def spent(self, day, amount, text):
+        self.rows.append(self.row('check', day, -amount, text))
+        return self.rows[-1]
+
+    def paid(self, bill, amount, day, today=TODAY, **extra):
+        mutate(self.state, 'quick-item', {'id': f'{bill}@{extra.pop("month", "2026-12")}', 'operation': 'paid', 'amount': amount,
+                                          'date': day, **extra}, today)
+
+    def review(self, today=TODAY, dismissed=()):
+        return review(self.state, self.rows, self.links, today, today, dismissed)
+
+    def found(self, **options):
+        return {key.split('@')[0]: (row['amount'], row['date']) for key, row in self.review(**options)['found'].items()}
+
+    def cash(self, today=TODAY, bank=True):
+        return cash_outlook(self.state, today, self.review(today) if bank else None)
+
+
+class FindTest(TestCase):
+    def setUp(self):
+        self.bank = Bank()
+
+    def test_words_that_only_say_how_money_moved_are_ignored(self):
+        self.assertEqual(words('ACH DEBIT Duke-Energy WEB PMT 0021'), {'DUKEENERGY'})
+        self.assertEqual(words('AT&T *PAYMENT'), {'ATT'})
+        self.assertEqual(words('Card payment'), set())
+
+    def test_a_payment_is_found_by_name_with_a_different_amount(self):
+        electric = self.bank.bill('Duke Energy', 20, 9000)
+        self.bank.spent('2026-12-19', 8412, 'DUKE ENERGY WEB PMT')
+        self.assertEqual(self.bank.found(), {electric: (8412, '2026-12-19')})
+
+    def test_a_name_with_an_absurd_amount_is_left_alone(self):
+        self.bank.bill('Duke Energy', 20, 9000)
+        self.bank.spent('2026-12-19', 90000, 'DUKE ENERGY')
+        self.assertEqual(self.bank.found(), {})
+
+    def test_an_equal_amount_alone_needs_to_point_one_way(self):
+        rent = self.bank.bill('Rent', 20, 95000)
+        self.bank.spent('2026-12-19', 95000, 'ZELLE J SMITH')
+        self.assertEqual(self.bank.found(), {rent: (95000, '2026-12-19')})
+        self.bank.bill('Storage', 21, 95000)
+        self.assertEqual(self.bank.found(), {}, 'Two bills with that amount leave it unclear.')
+
+    def test_an_equal_amount_never_takes_another_bills_payment(self):
+        self.bank.bill('Water', 20, 9000)
+        self.bank.bill('Duke Energy', 5, 12000)
+        self.bank.spent('2026-12-19', 9000, 'DUKE ENERGY')
+        self.assertNotIn((9000, '2026-12-19'), [value for key, value in self.bank.found().items() if key == self.bank.state['bills'][0]['id']])
+
+    def test_a_payment_far_from_the_due_date_is_left_alone(self):
+        self.bank.bill('Duke Energy', 30, 9000)
+        self.bank.spent('2026-12-12', 9000, 'DUKE ENERGY')
+        self.assertEqual(self.bank.found(), {})
+
+    def test_both_ends_of_a_card_payment_are_one_payment(self):
+        first, second = self.bank.bill('Sample One', 20, 10000), self.bank.bill('Sample Two', 21, 10000)
+        self.bank.card('One', first)
+        self.bank.card('Two', second)
+        self.bank.spent('2026-12-18', 15000, 'BIGBANK EPAY')
+        self.bank.rows.append(self.bank.row('Two', '2026-12-19', 15000, 'PAYMENT THANK YOU'))
+        result = self.bank.review()
+        self.assertEqual(list(result['found']), [f'{second}@2026-12'])
+        self.assertTrue(result['found'][f'{second}@2026-12']['spent'])
+        self.assertEqual(result['found'][f'{second}@2026-12']['date'], '2026-12-18')
+
+    def test_a_card_payment_counts_before_the_other_end_posts_and_only_once(self):
+        bill = self.bank.bill('Sample', 20, 10000)
+        self.bank.card('Card', bill)
+        self.bank.rows.append(self.bank.row('Card', '2026-12-19', 12000, 'PAYMENT THANK YOU'))
+        found = self.bank.review()['found'][f'{bill}@2026-12']
+        self.assertFalse(found['spent'])
+        self.bank.paid(bill, 12000, found['date'], bank=found['ref'])
+        self.bank.spent('2026-12-20', 12000, 'BIGBANK EPAY')
+        result = self.bank.review()
+        self.assertEqual(result['found'], {})
+        self.assertEqual(len(result['cleared']), 1)
+
+    def test_refunds_and_purchases_on_a_card_are_not_payments(self):
+        bill = self.bank.bill('Sample', 20, 10000)
+        self.bank.card('Card', bill)
+        self.bank.rows += [self.bank.row('Card', '2026-12-19', 4500, 'SHOE STORE REFUND'), self.bank.row('Card', '2026-12-19', -10000, 'SHOE STORE')]
+        self.assertEqual(self.bank.found(), {})
+
+    def test_a_payment_already_recorded_is_not_offered_to_the_next_bill(self):
+        bill = self.bank.bill('Duke Energy', 24, 9000, starts='2026-11-01')
+        self.bank.paid(bill, 9000, '2026-12-21')
+        self.bank.spent('2026-12-22', 9000, 'DUKE ENERGY')
+        self.bank.paid(bill, 8400, '2026-11-24', month='2026-11')
+        self.bank.spent('2026-11-25', 8412, 'DUKE ENERGY')
+        result = self.bank.review()
+        self.assertEqual(result['found'], {})
+        self.assertEqual(len(result['cleared']), 2)
+
+    def test_the_banks_name_for_a_payee_is_learned_from_a_confirmation(self):
+        bill = self.bank.bill('House', 20, 9000, starts='2026-11-01')
+        self.bank.spent('2026-11-20', 9000, 'NORTHSIDE HOLDINGS JANE DOE')
+        self.bank.spent('2026-12-19', 14000, 'NORTHSIDE HOLDINGS JANE DOE')
+        found = self.bank.review(today=date(2026, 11, 22))['found'][f'{bill}@2026-11']
+        self.assertEqual(self.bank.found(), {bill: (9000, '2026-11-20')})
+        self.bank.paid(bill, 9000, found['date'], month='2026-11', bank=found['ref'])
+        self.assertEqual(self.bank.found(), {bill: (14000, '2026-12-19')})
+        self.bank.rows[-1]['text'] = 'OTHER COMPANY JANE DOE'
+        self.assertEqual(self.bank.found(), {}, 'Sharing the account holder’s name isn’t enough.')
+
+    def test_a_dismissed_suggestion_stays_away(self):
+        bill = self.bank.bill('Duke Energy', 20, 9000)
+        row = self.bank.spent('2026-12-19', 9000, 'DUKE ENERGY')
+        self.assertEqual(self.bank.found(dismissed={(reference('check', row['id']), f'{bill}@2026-12')}), {})
+
+    def test_expenses_skipped_and_other_funding_are_not_matched(self):
+        bill = self.bank.bill('Duke Energy', 20, 9000)
+        self.bank.spent('2026-12-19', 9000, 'DUKE ENERGY')
+        mutate(self.bank.state, 'quick-item', {'id': f'{bill}@2026-12', 'operation': 'skip'}, TODAY)
+        self.assertEqual(self.bank.found(), {})
+
+    def test_the_same_bank_payment_is_recorded_once_and_survives_a_backup(self):
+        first, second = self.bank.bill('Duke Energy', 20, 9000), self.bank.bill('Water', 21, 9000)
+        self.bank.paid(first, 9000, '2026-12-19', bank='0123456789abcdef')
+        with self.assertRaisesRegex(ValueError, 'already recorded for Duke Energy'):
+            self.bank.paid(second, 9000, '2026-12-19', bank='0123456789abcdef')
+        for bad in ('nope', 5, '0123456789ABCDEF', ''):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'isn’t valid'):
+                self.bank.paid(second, 9000, '2026-12-19', bank=bad)
+        self.assertEqual(self.bank.state['items'][0]['payments'][0]['bank'], '0123456789abcdef')
+        check_workspace(json.loads(json.dumps(self.bank.state)))
+
+
+class AutopayTest(TestCase):
+    def test_a_draft_is_confirmed_or_reported_missing(self):
+        bank = Bank()
+        seen, unseen, recent = (bank.bill('Duke Energy', 14, 9000, autopay='yes'), bank.bill('Water', 15, 4000, autopay='yes'),
+                                bank.bill('Sewer', 20, 3000, autopay='yes'))
+        bank.spent('2026-12-14', 9150, 'DUKE ENERGY')
+        result = bank.review()
+        self.assertEqual(list(result['found']), [f'{seen}@2026-12'])
+        self.assertEqual(list(result['missing']), [f'{unseen}@2026-12'], 'A draft gets a few days to post.')
+        self.assertNotIn(f'{recent}@2026-12', result['missing'])
+
+    def test_nothing_is_missing_without_enough_history(self):
+        bank = Bank()
+        bank.bill('Water', 14, 4000, autopay='yes')
+        bank.rows = []
+        self.assertEqual(bank.review()['missing'], {})
+        bank.rows = [bank.row('check', '2026-12-13', 5000, 'DEPOSIT')]
+        self.assertEqual(bank.review()['missing'], {})
+
+
+class CashTest(TestCase):
+    def test_no_balance_means_no_outlook(self):
+        self.assertIsNone(cash_outlook(empty(TODAY), TODAY))
+
+    def test_unpaid_bills_before_payday_come_off_the_balance(self):
+        bank = Bank()
+        bank.bill('Water', 23, 4000)
+        bank.bill('Later', 26, 7000)
+        cash = bank.cash(bank=False)
+        self.assertEqual((cash['until'], cash['unpaid'], cash['unpaid_count'], cash['left']), ('2026-12-25', 4000, 1, 96000))
+
+    def test_a_payment_counts_until_the_bank_shows_it(self):
+        bank = Bank()
+        bill = bank.bill('Duke Energy', 20, 9000)
+        bank.paid(bill, 9000, '2026-12-20')
+        cash = bank.cash()
+        self.assertEqual((cash['clearing'], cash['clearing_count'], cash['left']), (9000, 1, 91000))
+        self.assertEqual(bank.cash(bank=False)['left'], 100000, 'Without the bank, a balance includes earlier payments.')
+        bank.spent('2026-12-21', 9000, 'DUKE ENERGY')
+        cash = bank.cash()
+        self.assertEqual((cash['clearing'], cash['left']), (0, 100000))
+
+    def test_a_payment_the_bank_shows_is_not_taken_off_twice(self):
+        bank = Bank()
+        bank.bill('Duke Energy', 20, 9000)
+        bank.spent('2026-12-19', 8412, 'DUKE ENERGY')
+        cash = bank.cash()
+        self.assertEqual((cash['unpaid'], cash['unconfirmed'], cash['left']), (0, 1, 100000))
+
+    def test_an_autopay_draft_counts_until_it_posts(self):
+        bank = Bank()
+        bank.bill('Duke Energy', 20, 9000, autopay='yes')
+        self.assertEqual(bank.cash()['clearing'], 9000)
+        bank.spent('2026-12-21', 9000, 'DUKE ENERGY')
+        self.assertEqual(bank.cash()['clearing'], 0)
+
+    def test_the_deposit_is_expected_until_it_arrives(self):
+        payday = date(2026, 12, 25)
+        bank = Bank(cash=5000, as_of='2026-12-24')
+        self.assertEqual((bank.cash(payday, bank=False)['deposit'], bank.cash(payday, bank=False)['until']), (200000, '2027-01-08'))
+        bank.state['settings']['cash_as_of'] = '2026-12-25'
+        self.assertEqual(bank.cash(payday, bank=False)['deposit'], 0)
+        self.assertEqual(bank.cash(payday)['deposit'], 200000, 'The bank hasn’t shown it yet.')
+        self.assertEqual(bank.cash(date(2026, 12, 29))['deposit'], 0, 'A late deposit isn’t counted on.')
+        bank.rows.append(bank.row('check', '2026-12-25', 198000, 'PAYROLL'))
+        self.assertEqual(bank.cash(payday)['deposit'], 0)
+
+    def test_an_old_balance_gives_no_answer(self):
+        cash = Bank(as_of='2026-12-14').cash(bank=False)
+        self.assertEqual((cash['stale'], cash['left']), (True, None))
+        self.assertFalse(Bank(as_of='2026-12-15').cash(bank=False)['stale'])
+
+    def test_older_unpaid_bills_are_reported_apart(self):
+        bank = Bank()
+        bank.bill('Water', 5, 4000, minimum=4000, starts='2026-12-01')
+        cash = bank.cash()
+        self.assertEqual((cash['earlier'], cash['earlier_count'], cash['unpaid']), (4000, 1, 0))

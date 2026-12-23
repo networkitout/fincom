@@ -187,6 +187,82 @@ class ConnectionTest(BankCase):
         self.assertTrue(self.bank.due(datetime(2026, 12, 23, 9, 1, tzinfo=ZONE)))
 
 
+class TransactionTest(BankCase):
+    def setUp(self):
+        super().setUp()
+        self.known = {'debt:d1': 'Card', 'spending': 'Checking', 'cash:c1': 'Savings'}
+        self.send(('t1', date(2026, 12, 20), '-84.12', 'DUKE\n ENERGY'))
+        self.bank.connect_token(TOKEN, ZONE)
+
+    def send(self, *rows, errlist=(), account='check'):
+        listed = [{'id': identifier, 'posted': stamp(day) if day else 0, 'amount': amount, 'description': text}
+                  for identifier, day, amount, text in rows]
+        accounts = [{'id': name, 'name': name, 'balance': '10.00', 'transactions': listed if name == account else [
+            {'id': 'other', 'posted': stamp(TODAY), 'amount': '-1.00', 'description': 'PRIVATE'}]} for name in ('check', 'card', 'save')]
+        self.bridge.accounts = (200, account_set(*accounts, errlist=errlist))
+
+    def link(self, **links):
+        self.bank.set_links({account: {'target': target} for account, target in links.items()}, self.known)
+
+    def sync(self, days=0):
+        self.clock.now += days * 86400
+        self.bank.fetch(ZONE)
+        return self.bridge.calls[-1][1]
+
+    def start(self, url):
+        return round((self.clock.now - int(url.rsplit('start-date=', 1)[1])) / 86400)
+
+    def test_nothing_is_downloaded_until_an_account_is_linked(self):
+        self.assertIn('balances-only=1', self.sync())
+        self.link(save='cash:c1')
+        self.assertIn('balances-only=1', self.sync())
+        self.assertEqual(self.bank.transactions(), [])
+
+    def test_only_linked_spending_and_debt_accounts_are_kept(self):
+        self.link(check='spending', save='cash:c1')
+        self.assertNotIn('balances-only', self.sync())
+        self.assertEqual(self.bank.transactions(), [
+            {'account': 'check', 'id': 't1', 'date': '2026-12-20', 'amount': -8412, 'text': 'DUKE ENERGY'}])
+        self.assertNotIn(b'PRIVATE', self.path.read_bytes())
+        self.link(save='cash:c1')
+        self.assertEqual(self.bank.transactions(), [])
+        self.assertNotIn(b'DUKE', self.path.read_bytes())
+
+    def test_the_first_sync_reaches_back_and_later_ones_overlap(self):
+        self.link(check='spending')
+        self.assertEqual(self.start(self.sync()), 89)
+        self.assertEqual(self.start(self.sync(1)), 11)
+        self.link(check='spending', card='debt:d1')
+        self.assertEqual(self.start(self.sync(1)), 89, 'A newly linked account needs its history.')
+        self.assertEqual(self.start(self.sync(200)), 89, 'SimpleFIN answers for 90 days at most.')
+
+    def test_an_account_with_trouble_is_asked_for_everything_again(self):
+        self.link(check='spending')
+        self.send(errlist=[{'code': 'act.failed', 'msg': 'Try later', 'account_id': 'check'}])
+        self.sync()
+        self.assertEqual(self.start(self.sync(1)), 89)
+
+    def test_old_unposted_and_unreadable_transactions_are_dropped(self):
+        self.link(check='spending')
+        self.send(('a', date(2026, 12, 21), '5.00', ''), ('b', None, '-5.00', 'Pending'), ('c', TODAY, 'x', 'Bad'), ('d', TODAY, '0', 'Zero'),
+                  ('e', date(2026, 8, 1), '-5.00', 'Old'))
+        self.sync()
+        self.assertEqual([(row['id'], row['text']) for row in self.bank.transactions()], [('a', 'No description')])
+        self.sync(120)
+        self.send()
+        self.sync()
+        self.assertEqual(self.bank.transactions(), [])
+
+    def test_disconnecting_forgets_transactions(self):
+        self.link(check='spending')
+        self.sync()
+        self.bank.dismiss('0123456789abcdef', 'b1@2026-12', TODAY)
+        self.assertEqual(self.bank.dismissed(), {('0123456789abcdef', 'b1@2026-12')})
+        self.bank.disconnect()
+        self.assertEqual((self.bank.transactions(), self.bank.dismissed()), ([], set()))
+        self.assertNotIn(b'DUKE', self.path.read_bytes())
+
+
 def workspace():
     state = empty(TODAY)
     mutate(state, 'debt', dict(name='Card', kind='revolving', scope='paycheck', active=True, apr=2499, apr_verified=True, minimum=4000,
@@ -367,3 +443,35 @@ class BankServerTest(ServerTest):
         self.assertEqual(status, 502)
         self.assertIn('claimed', body['error'])
         self.assertEqual(self.post('/api/bank/links', {'links': {'unknown': {'target': 'spending'}}})[0], 400)
+
+    def test_a_bill_payment_is_offered_confirmed_and_dismissed(self):
+        today = datetime.now(ZONE).date()
+        self.server.bank.clock = lambda: float(stamp(today, 9))
+        state = self.server.store.read()
+        mutate(state, 'bill', dict(name='Duke Energy', category='Utilities', scope='paycheck', due_day=today.day, planned_day=today.day,
+                                   typical=9000, autopay='no', movable=False, active=True), today)
+        state['bills'][-1]['starts_on'] = today.isoformat()
+        self.server.store.write(state['revision'], state)
+        self.bridge.accounts = (200, account_set({'id': 'check', 'name': 'Checking', 'balance': '2400.00', 'balance-date': stamp(today),
+                                                  'transactions': [{'id': 't1', 'posted': stamp(today), 'amount': '-84.12',
+                                                                    'description': 'DUKE ENERGY'}]}))
+        self.post('/api/bank/connect', {'token': TOKEN})
+        self.post('/api/bank/links', {'links': {'check': {'target': 'spending', 'flip': False}}})
+        self.server.bank.fetch(ZONE)
+        self.server.bank.clock = lambda: float(stamp(today, 10))
+        self.assertNotIn('payments', self.request('GET', '/api/view')[1])
+        view = self.request('GET', '/api/view?cash=1')[1]
+        (item, found), = view['payments']['found'].items()
+        self.assertEqual((found['amount'], found['date'], found['text']), (8412, today.isoformat(), 'DUKE ENERGY'))
+        self.assertEqual((view['cash']['balance'], view['cash']['unconfirmed'], view['cash']['unpaid']), (240000, 1, 0))
+        paid = {'id': item, 'operation': 'paid', 'amount': 8412, 'date': found['date'], 'bank': found['ref']}
+        self.assertEqual(self.mutate('quick-item', paid, view['state']['revision'])[0], 200)
+        after = self.request('GET', '/api/view?cash=1')[1]
+        self.assertEqual((after['payments']['found'], after['cash']['clearing']), ({}, 0))
+        self.assertNotIn('DUKE ENERGY', json.dumps(after['state']))
+        self.assertEqual(self.mutate('revert', {'to': view['state']['revision']}, after['state']['revision'])[0], 200)
+        for bad in ({}, {'ref': found['ref'], 'id': 'other'}, {'ref': 'x', 'id': item}, {'ref': found['ref'], 'id': [item]}):
+            self.assertEqual(self.post('/api/bank/dismiss', bad)[0], 400)
+        self.assertEqual(self.post('/api/bank/dismiss', {'ref': found['ref'], 'id': item})[0], 200)
+        view = self.request('GET', '/api/view?cash=1')[1]
+        self.assertEqual((view['payments']['found'], view['cash']['unpaid']), ({}, 9000))

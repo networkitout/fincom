@@ -29,7 +29,7 @@ Words used here: **must** rules have no exceptions. **Should** rules can be brok
 From top to bottom:
 
 1. **Page heading:** `heading(title, description, actions)`. One sentence on what the page is for. Buttons that add things go here, and one of them is primary.
-2. **Summary panel,** if totals help. Overview has its pay period card, and the Debt tracker has `.mini-metrics`.
+2. **Summary panel,** if totals help. Overview has its pay period card and **Cash until payday**, and the Debt tracker has `.mini-metrics`.
 3. **Working panel:** `<section class="panel table-panel">`, holding in order a panel heading with filters on the right, a status bar, and a table. A page can have more than one.
 
 Wrap everything below the heading in `<div class="work-page">`. It keeps the heading compact.
@@ -125,6 +125,19 @@ When saved values carry a date, put one `recordDateField()` in the status bar in
 | `skipped` | Skipped | Gray, single outline | Undo or Pay anyway |
 
 Dashed means FinCom assumed it. Only a stamp the person just caused animates.
+
+### Bank matches
+
+When the bank shows something about a row, put one `.bank-match` note under the amount box or stamp, built by `bankNote()`.
+
+- **Payment found:** green text with the amount, the date, and the bank's own description, so people can judge the match. On an unpaid row the amount box is already filled with the bank's amount, and **Mark paid** confirms it with the bank's date. A dashed Autopay stamp gets a **Confirm** button. **Not this bill** always sits beside it.
+- **Draft not seen:** amber text under the Autopay stamp, with **It was paid** and **It didn’t draft**.
+- FinCom must never mark a bill paid from a match by itself.
+- When matches belong to rows the list isn't showing, say how many and where in a `.budget-line` under the status bar, with **Show**.
+
+### Cash until payday
+
+`cashPanel()` on Overview uses `.mini-metrics` as a sum that reads left to right: the balance, what's still to come off it, and what's left. Every amount that changes the answer gets its own figure. A badge gives the verdict in words. Anything left out of the sum is named in the note below it. An old balance shows no answer, only a way to update it.
 
 ### Linking outside accounts
 

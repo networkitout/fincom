@@ -199,6 +199,7 @@ def check_workspace(state):
             flag(payment.get('quick', False))
             flag(payment.get('settles', False))
             flag(payment.get('keep_budget', False))
+            text(payment.get('bank', ''))
         optional_day(row.get('source_payday'))
         if 'cycle' in row:
             cycle = row['cycle']

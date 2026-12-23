@@ -30,6 +30,10 @@ editors.item = {
   save: savePlan,
 };
 
+// What the bank shows for a bill: a payment to confirm, or an autopay draft that hasn't appeared.
+const bankFound = row => view.payments?.found[row.id];
+const bankMissing = row => row.assumed > 0 && Boolean(view.payments?.missing[row.id]);
+
 amountForms.pay = {save: payBill, skips: id => getItem(id)?.expense};
 
 const needsPayment = row => row.remaining > 0 || row.status === 'Amount needed';
@@ -101,19 +105,93 @@ function payCell(row) {
       when: last ? dateLabel(last.date) : row.assumed ? dateLabel(row.due_on || row.planned_on) : '',
       style: row.assumed ? 'assumed' : '', amount: row.paid + row.assumed,
       actions: row.expense_closed ? link('close-expense', 'Reopen', `Reopen ${row.name}`) : undo,
-    }) + budgetOffer(row);
+    }) + bankNote(row) + budgetOffer(row);
   }
   const form = amountForm('pay', row, {
-    suggested: row.expense || !row.remaining ? null : row.remaining,
+    suggested: bankFound(row)?.amount ?? (row.expense || !row.remaining ? null : row.remaining),
     label: `Amount ${row.expense ? 'spent on' : 'paid for'} ${row.name}`, submit: row.expense ? 'Log' : 'Mark paid',
     submitLabel: row.expense ? `Log spending on ${row.name}` : `Mark ${row.name} paid`,
     extra: row.expense || row.skipped ? '' : `<button type="button" class="button link small skip-button" data-command="skip-bill"
       data-id="${h(row.id)}" title="Nothing to pay this time" aria-label="${h(`Skip ${row.name}`)}"${pending}>Skip</button>`,
   });
-  if (!row.paid && !row.expense) return form;
-  return `${form}<div class="amount-note">
+  if (!row.paid && !row.expense) return form + bankNote(row);
+  return `${form}${bankNote(row)}<div class="amount-note">
     ${row.paid ? `<span>${money(row.paid)} ${row.expense ? 'spent' : 'paid'} so far</span>${undo}` : ''}
     ${row.expense ? link('close-expense', 'Done spending', `Done spending on ${row.name}`, ' title="Release the unspent budget"') : ''}</div>`;
+}
+
+// An unpaid bill's amount box is already filled with what the bank shows, so Mark paid confirms it. An autopay stamp has
+// no box, so it gets its own button.
+function bankNote(row) {
+  const found = bankFound(row);
+  const action = (operation, label, spoken, style = 'link') => `<button type="button" class="button small ${style}" data-command="bank-payment"
+    data-id="${h(row.id)}" data-operation="${operation}" data-key="${h(`bank:${operation}:${row.id}`)}"
+    aria-label="${h(spoken)}"${quickPending.has(row.id) ? ' disabled' : ''}>${label}</button>`;
+  if (found) {
+    return `<div class="bank-match"><p>Bank shows <strong class="money">${money(found.amount)}</strong> on ${dateLabel(found.date)}
+        <span class="meta">${h(found.text)}</span></p>
+      ${row.settled ? action('confirm', `Confirm ${money(found.amount)}`, `Confirm ${money(found.amount)} paid for ${row.name}`, '') : ''}
+      ${action('dismiss', 'Not this bill', `That bank payment isn’t for ${row.name}`)}</div>`;
+  }
+  if (!bankMissing(row)) return '';
+  return `<div class="bank-match missing"><p>No matching draft at your bank yet</p>
+    ${action('drafted', 'It was paid', `${row.name} was paid`, '')}${action('failed', 'It didn’t draft', `${row.name} didn’t draft`)}</div>`;
+}
+
+// Payments found for bills in other pay periods, which this list doesn't show.
+function bankElsewhere() {
+  const {found = {}, missing = {}} = view.payments ?? {};
+  const periods = new Map();
+  for (const [rows, kind] of [[found, 'found'], [missing, 'missing']]) {
+    for (const {period} of Object.values(rows)) {
+      if (period === selectedPeriod().index) continue;
+      if (!periods.has(period)) periods.set(period, {found: 0, missing: 0});
+      periods.get(period)[kind] += 1;
+    }
+  }
+  return [...periods].sort(([first], [second]) => second - first).map(([period, counts]) => {
+    const parts = [counts.found && `${counts.found} bank ${counts.found === 1 ? 'payment' : 'payments'} to confirm`,
+      counts.missing && `${counts.missing} autopay ${counts.missing === 1 ? 'draft' : 'drafts'} not seen at your bank`].filter(Boolean);
+    const ago = selectedPeriod().index - period;
+    const when = Math.abs(ago) === 1 ? `the ${ago > 0 ? 'previous' : 'next'} pay period` : `${Math.abs(ago)} pay periods ${ago > 0 ? 'ago' : 'ahead'}`;
+    return `<div class="budget-line"><span>${parts.join(' · ')} in ${when}</span>
+      ${button('Show', 'period', {id: period, style: 'link small', title: `Show ${parts.join(' and ')} in ${when}`})}</div>`;
+  }).join('');
+}
+
+// The spending account from today to the next paycheck. It's about now, so other pay periods don't show it.
+function cashPanel() {
+  const cash = view.cash;
+  const {active_index: active, upcoming_index: upcoming} = view.dashboard;
+  if (!cash || ![active, upcoming].includes(selectedPeriod().index)) return '';
+  const title = `Cash until ${dateLabel(cash.until)}`;
+  const account = view.state.settings.account;
+  if (cash.stale) {
+    return `<section class="panel cash-panel">${panelHead(title,
+      `The ${account} balance is from ${dateLabel(cash.as_of)}. Update it to see what’s left after your bills.`,
+      '<a class="button small" href="#settings">Update balance</a>')}</section>`;
+  }
+  const verdict = cash.left < 0 ? badge(`${money(-cash.left)} short`, 'red') :
+    cash.floor && cash.left < cash.floor ? badge(`Below your ${money(cash.floor)} floor`, 'amber') : badge('Covered', 'green');
+  const figure = (label, value) => `<div><span>${h(label)}</span><strong class="money">${value}</strong></div>`;
+  const count = (number, word) => `${number} ${word}${number === 1 ? '' : 's'}`;
+  const notes = [
+    cash.unconfirmed && `The bank already shows ${count(cash.unconfirmed, 'payment')} you haven’t confirmed, so ${cash.unconfirmed === 1 ? 'it isn’t' : 'they aren’t'} counted as still to pay.`,
+    cash.unknown && `${count(cash.unknown, 'bill')} without an amount ${cash.unknown === 1 ? 'isn’t' : 'aren’t'} counted.`,
+    cash.earlier_count && `${count(cash.earlier_count, 'bill')} from earlier pay periods, ${money(cash.earlier)} in all, still ${cash.earlier_count === 1 ? 'shows' : 'show'} as unpaid and ${cash.earlier_count === 1 ? 'isn’t' : 'aren’t'} counted.`,
+  ].filter(Boolean);
+  return `<section class="panel cash-panel">
+    ${panelHead(title, `What’s left in ${account} after the bills due before your next paycheck.`, `<div class="actions">${verdict}
+      ${selectedPeriod().index === cash.index ? '' : button('Show these bills', 'period', {id: cash.index, style: 'link small'})}</div>`)}
+    <div class="mini-metrics">
+      ${figure(`Balance on ${dateLabel(cash.as_of)}`, money(cash.balance))}
+      ${cash.deposit ? figure(`${dateLabel(cash.start)} deposit, not in yet`, `+ ${money(cash.deposit)}`) : ''}
+      ${figure(`Still to pay (${cash.unpaid_count})`, `− ${money(cash.unpaid)}`)}
+      ${cash.clearing_count ? figure(`Paid, not cleared (${cash.clearing_count})`, `− ${money(cash.clearing)}`) : ''}
+      ${figure('Left at payday', money(cash.left))}
+    </div>
+    ${notes.length ? `<p class="cash-note">${h(notes.join(' '))}</p>` : ''}
+  </section>`;
 }
 
 // After paying a different amount than planned, offer to budget that amount from now on.
@@ -144,15 +222,18 @@ function payBill(form, input, control) {
     `${money(amount)} is far above the ${money(target)} planned for ${row.name}. Mark it paid again to confirm.`)) return;
   const paid = row.paid + amount;
   const short = (row.minimum ?? 0) - paid;
+  const found = bankFound(row);
+  const matched = found?.amount === amount;
   const under = target - paid;
   const note = row.expense ? '' : short > 0 ? ` ${money(short)} more meets the minimum.` : under > 0 ? ` That’s ${money(under)} under budget.` : '';
-  const message = `${row.name}: ${money(amount)} ${row.expense || short > 0 ? 'logged' : 'marked paid'}.${note}`;
+  const message = `${row.name}: ${money(amount)} ${row.expense || short > 0 ? 'logged' : 'marked paid'}${matched ? ` on ${dateLabel(found.date)}, as your bank shows` : ''}.${note}`;
   focusNextAmount(form, input);
   if (skipping) {
     skipBill(row, control);
     return;
   }
-  queueRowAction(control, 'quick-item', {id, operation: 'paid', amount, date: recordDate('pay')}, message, () => {
+  const details = matched ? {date: found.date, bank: found.ref} : {date: recordDate('pay')};
+  queueRowAction(control, 'quick-item', {id, operation: 'paid', amount, ...details}, message, () => {
     drafts.delete(`pay:${id}`);
     reopened.delete(`pay:${id}`);
     justSaved.add(`pay:${id}`);
@@ -188,12 +269,43 @@ function savePlan(row, field, entry, control) {
   `${row.name} ${editors.item.fields[field].label} saved.${moved ? ' It’s now in another pay period.' : ''}`);
 }
 
+async function answerBank(row, operation, control) {
+  const found = bankFound(row);
+  const stamped = () => justSaved.add(`pay:${row.id}`);
+  if (operation === 'confirm' && found) {
+    queueRowAction(control, 'quick-item', {id: row.id, operation: 'paid', amount: found.amount, date: found.date, bank: found.ref},
+      `${row.name}: ${money(found.amount)} marked paid on ${dateLabel(found.date)}, as your bank shows.`, stamped);
+  }
+  if (operation === 'drafted') {
+    const date = row.due_on || row.planned_on;
+    queueRowAction(control, 'quick-item', {id: row.id, operation: 'paid', amount: row.assumed, date},
+      `${row.name}: ${money(row.assumed)} marked paid on ${dateLabel(date)}.`, stamped);
+  }
+  if (operation === 'failed') {
+    queueRowAction(control, 'item', {id: row.id, planned_on: row.planned_on, due_on: row.due_on, planned: row.planned, minimum: row.minimum,
+      notes: row.notes, source_status: 'Needs verification'}, `${row.name} is back on your list to pay.`);
+  }
+  if (operation === 'dismiss' && found) {
+    control.disabled = true;
+    try {
+      await postBank('/api/bank/dismiss', {id: row.id, ref: found.ref});
+      drafts.delete(`pay:${row.id}`);
+      await load();
+      notify(`FinCom won’t suggest that payment for ${row.name} again.`);
+    } catch (failure) {
+      control.disabled = false;
+      notify(failure.message);
+    }
+  }
+}
+
 document.addEventListener('click', event => {
   const control = event.target.closest('[data-command]');
-  if (!control || !['skip-bill', 'budget-offer', 'close-expense'].includes(control.dataset.command)) return;
+  if (!control || !['bank-payment', 'skip-bill', 'budget-offer', 'close-expense'].includes(control.dataset.command)) return;
   const {command, id, operation} = control.dataset;
   const row = getItem(id);
   if (!row) return;
+  if (command === 'bank-payment') answerBank(row, operation, control);
   if (command === 'skip-bill') skipBill(row, control);
   if (command === 'budget-offer' && row.budget_offer) {
     const {amount, current} = row.budget_offer;

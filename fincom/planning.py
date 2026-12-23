@@ -350,6 +350,65 @@ def dashboard(state, today, index=None):
             'debt': debt_summary(state, today)}
 
 
+CASH_FRESH_DAYS = 7
+CLEARING_DAYS = 10
+
+
+def cash_outlook(state, today, bank=None):
+    """What the spending account should hold when the next paycheck arrives, or None without a balance.
+
+    `bank` is what bankmatch.review() found. With it, a payment counts against the balance until the bank shows it.
+    Without it, a balance is taken to include payments through its own date.
+    """
+    settings = state['settings']
+    if settings['cash'] is None or not settings['cash_as_of']:
+        return None
+    as_of = settings['cash_as_of']
+    index = period_index(settings, today)
+    start, end = payday(settings, index), payday(settings, index + 1)
+    bank = bank if bank and bank['since'] else None
+    found = {key: row for key, row in (bank['found'] if bank else {}).items() if row['spent']}
+    rows = [decorate(row, today) for row in schedule(state, start - timedelta(days=45), end)]
+    rows = [row for row in rows if row['scope'] == 'paycheck']
+
+    def left_to_pay(row):
+        # The balance already reflects a payment the bank shows, whether or not it's been confirmed.
+        seen = found.get(row['id'], {}).get('amount', 0)
+        return 0 if seen and seen >= (row['remaining_min'] or 0) else max(0, row['remaining'] - seen)
+
+    current = [row for row in rows if row['scheduled_on'] >= start.isoformat()]
+    earlier = [row for row in rows if row['scheduled_on'] < start.isoformat() and row['remaining_min'] and left_to_pay(row)]
+    unpaid = [amount for amount in map(left_to_pay, current) if amount]
+    recent = (today - timedelta(days=CLEARING_DAYS)).isoformat()
+
+    def in_flight(when, seen, expense=False):
+        # Everyday spending is often logged as one total, which the bank never shows as one transaction.
+        return when > as_of if expense or not bank else when >= recent and not seen
+
+    clearing = [payment['amount'] for item in state['items'] if item['scope'] == 'paycheck' for payment in item['payments']
+                if in_flight(payment['date'], bank and payment['id'] in bank['cleared'], item.get('expense'))]
+    clearing += [row['assumed'] for row in rows if row['assumed'] and in_flight(row['due_on'] or row['planned_on'], row['id'] in found)]
+    income = settings['overrides'].get((date.fromisoformat(settings['anchor']) + timedelta(
+        days=index * settings['cadence'])).isoformat(), {}).get('income', settings['income']) or 0
+    if bank:
+        arrived = any(row['amount'] * 2 >= income and row['date'] >= (start - timedelta(days=3)).isoformat()
+                      for row in bank['deposits'])
+        waiting = not arrived and today - start <= timedelta(days=2)
+    else:
+        waiting = as_of < start.isoformat()
+    deposit = income if waiting else 0
+    stale = (today - date.fromisoformat(as_of)).days > CASH_FRESH_DAYS
+    left = None if stale else settings['cash'] + deposit - sum(unpaid) - sum(clearing)
+    return {
+        'index': index, 'start': start.isoformat(), 'until': end.isoformat(), 'balance': settings['cash'], 'as_of': as_of,
+        'stale': stale, 'deposit': deposit, 'unpaid': sum(unpaid), 'unpaid_count': len(unpaid),
+        'clearing': sum(clearing), 'clearing_count': len(clearing), 'left': left, 'floor': settings['floor'],
+        'unknown': sum(row['status'] == 'Amount needed' for row in current),
+        'unconfirmed': sum(row['id'] in found for row in current),
+        'earlier': sum(map(left_to_pay, earlier)), 'earlier_count': len(earlier),
+    }
+
+
 REVIEW_WINDOW_DAYS = 45
 
 

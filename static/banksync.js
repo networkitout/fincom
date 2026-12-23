@@ -1,6 +1,6 @@
 'use strict';
 
-// Settings → Bank sync. SimpleFIN reads balances; the server keeps the connection and records them in the workspace.
+// Settings → Bank sync. SimpleFIN reads balances and transactions; the server keeps the connection and records balances in the workspace.
 
 const simplefinBridge = 'https://beta-bridge.simplefin.org/';
 
@@ -91,7 +91,7 @@ function bankRow(account, index) {
 function bankPanel() {
   const bank = view.bank;
   if (!bank) return '';
-  const intro = 'Fills in balances from your banks each morning through SimpleFIN. FinCom only reads balances: it never sees ' +
+  const intro = 'Fills in balances and finds bill payments each morning through SimpleFIN. FinCom only reads: it never sees ' +
     'your bank passwords and can’t move money.';
   if (!bank.connected) {
     return `<section class="panel section">${panelHead('Bank sync', intro)}
@@ -113,6 +113,8 @@ function bankPanel() {
       ${button('Disconnect', 'bank-disconnect', {style: 'small', title: 'Disconnect SimpleFIN'})}</div>`)}
     <div class="panel-body stack">
       <p class="subtext">${checked} FinCom checks every morning. A balance you enter yourself with a later date is kept.</p>
+      <p class="subtext">To find bill payments, FinCom keeps 90 days of transactions for the spending account and debts you link. They stay out
+        of backups, exports, and the Claude connector.</p>
       ${problems.length ? callout(problems.map(text => `<p>${h(text)}</p>`).join('') +
         '<p>Problems with a bank’s sign-in are fixed in SimpleFIN Bridge.</p>', 'amber') : ''}
       ${bank.accounts.length ? form('bank-links', `<div class="stack">${bank.accounts.map(bankRow).join('')}</div>`, 'Save links')

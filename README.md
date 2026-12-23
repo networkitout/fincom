@@ -43,6 +43,7 @@ Put settings in a file named `.env`. [.env.example](.env.example) lists them all
 ## Plan by payday
 
 - **Overview** opens on the next payday, or today when it is payday. Use the arrows or choose a bar in **Paycheck outlook** to review another period. December 11 through December 24 belongs to the December 11 deposit. December 25 begins the following period. **Edit payday** lets you enter an early or late deposit for an individual check.
+- **Cash until payday** on Overview takes your spending account balance, subtracts the bills and budgets still unpaid before your next paycheck, and shows what's left. It warns you when that's below zero or below the cash floor in **Settings**. It works with a balance you enter yourself, up to 7 days old. With bank sync, a payment you made counts against the balance until the bank shows it, for up to 10 days, and so does an autopay draft. On payday, the deposit is added until it arrives, for up to 2 days. Unpaid bills from earlier pay periods are mentioned but not subtracted.
 - **Bill directory** holds recurring due days, preferred payment days, statement minimums, and typical amounts. An undetermined contractual date can use a planned day. A due day of 29, 30, or 31 falls on the last day in shorter months.
   Click a due day, payment day, minimum, budget, autopay, or funding value to change it in place. Changes apply from the current pay period forward. An amber **Add** marks a detail FinCom needs before it can plan the bill. **Details** has notes, archiving, and how often an expense repeats.
 - **Recurring expenses** in the bill directory budget a monthly amount on a chosen day or repeat every two weeks or three calendar months from a first planned date. Quarterly expenses use the last day of shorter months when needed. FinCom assigns each occurrence to the paycheck window containing that date. Log actual spending from Overview, or close an occurrence to release its unused budget. Each occurrence starts with its own budget.
@@ -75,14 +76,26 @@ Put settings in a file named `.env`. [.env.example](.env.example) lists them all
 
 An imported workbook can include estimates and open verification items. Check the referenced statements and log actual amounts as they post. **After listed items** is the selected deposit less tracked commitments. Add one-time reserves for expenses you want included in a pay period.
 
-## Sync balances from your banks
+## Sync with your banks
 
-FinCom can fill in balances each morning through [SimpleFIN Bridge](https://beta-bridge.simplefin.org/), a paid service (about $15 a year) that reads your accounts for you. FinCom only reads balances. It never sees your bank passwords, can't move money, and doesn't download transactions.
+FinCom can fill in balances and find bill payments each morning through [SimpleFIN Bridge](https://beta-bridge.simplefin.org/), a paid service (about $15 a year) that reads your accounts for you. FinCom only reads. It never sees your bank passwords and can't move money.
 
 1. In SimpleFIN Bridge, sign up and connect your banks. Then create a setup token for a new app.
 2. In FinCom, open **Settings → Bank sync**, paste the token, and choose **Connect**. A token works once: FinCom swaps it for a private connection. If SimpleFIN says the token was already used and you didn't use it, turn it off in SimpleFIN Bridge. If it says **No connections available**, no bank is connected there yet: connect one, then choose **Sync now**. You don't need a new token.
 3. For each bank account, choose the FinCom debt, cash account, or spending account it fills in, then **Save links**. Each row shows what FinCom will record. Banks usually report a card's debt as a negative balance, which FinCom records as what you owe. If a card shows as a credit instead, tick **Flip sign**.
 4. If FinCom doesn't have the account yet, choose **Create account** on its row, check the name and type, then **Create and link**. FinCom adds it with its current balance. The bank doesn't share a debt's APR or minimum, so add those in **Debt tracker**.
+
+### Confirm payments your bank shows
+
+FinCom looks for bill payments in the transactions of your linked spending account and debts. When it finds one, the bill on **Overview** shows the bank's amount, date, and description, with the amount already filled in. Click **Mark paid** to record it with the bank's date, or **Not this bill** to turn the suggestion down. FinCom never marks a bill paid by itself. When a match belongs to another pay period, a line above the bills says so and takes you there.
+
+A match comes from the linked debt that received the payment, the payee's name, or an amount that fits only one bill. Confirming one teaches FinCom what your bank calls that payee, for as long as it keeps the transaction. A payment up to 14 days before the planned date or 15 days after the due date can match. A payment you already logged isn't suggested again.
+
+An **Autopay** bill that your bank hasn't shown 5 days after its date says **No matching draft at your bank yet**. Choose **It was paid** if it came from another account, or **It didn’t draft** to put it back on your list to pay.
+
+FinCom keeps 90 days of posted transactions, only for the spending account and debts you link, in the same private file as the connection. They aren't in backups, exports, the version history, or the Claude connector. A confirmed payment saves only its amount, its date, and a code that marks the transaction as used. Unlinking an account deletes its transactions. How far back they go depends on the bank.
+
+### When FinCom checks
 
 FinCom checks SimpleFIN once each morning from 6:00, tries again a few hours later if that fails, and **Sync now** checks right away. A balance you typed with a later date is kept. A balance that hasn't changed moves forward instead of adding a new entry. Syncs appear in **Settings → Version history** as **Bank balances synced**, and syncs with nothing else in between share one entry, so **Revert to before this** undoes them together. Problems SimpleFIN reports, such as a bank that needs you to sign in again, show in the panel; fix those in SimpleFIN Bridge.
 

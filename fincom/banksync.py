@@ -1,7 +1,8 @@
-"""Read-only bank balances from SimpleFIN, following https://www.simplefin.org/protocol.html.
+"""Read-only bank balances and transactions from SimpleFIN, following https://www.simplefin.org/protocol.html.
 
 The access address SimpleFIN hands out works like a password to your bank data. It lives in its own file beside the
-database, readable only by FinCom, and never goes into backups, exports, the version history, or the browser.
+database, readable only by FinCom, and never goes into backups, exports, the version history, or the browser. Transactions live
+there too, for the spending account and debts only. The browser sees one when it looks like a bill payment.
 """
 import base64
 import binascii
@@ -15,7 +16,7 @@ import urllib.error
 import urllib.request
 from contextlib import closing
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from threading import Lock
 from urllib.parse import unquote, urlsplit, urlunsplit
@@ -29,6 +30,9 @@ MANUAL_GAP = 5 * 60
 RETRY_GAP = 3 * 60 * 60
 SYNC_HOUR = 6
 MESSAGE_LIMIT = 300
+KEEP_DAYS = 90
+# SimpleFIN answers for up to 90 days at a time, and suggests asking again for the last few so nothing slips through.
+FIRST_DAYS, OVERLAP_DAYS = 89, 10
 BAD_TOKEN = 'That doesn’t look like a SimpleFIN setup token. Copy the whole token from SimpleFIN Bridge and paste it again.'
 
 
@@ -163,6 +167,36 @@ def read_accounts(body, zone):
     return accounts, explanations(data)
 
 
+def read_transactions(body, zone, accounts):
+    """Posted transactions of the given accounts, and the accounts SimpleFIN had no trouble with."""
+    data = json.loads(body)
+    failed = {error.get('account_id') for error in data.get('errlist') or [] if isinstance(error, dict)}
+    rows, complete = [], set()
+    for account in data['accounts']:
+        if not isinstance(account, dict) or account.get('id') not in accounts:
+            continue
+        if account['id'] not in failed:
+            complete.add(account['id'])
+        for row in account.get('transactions') or []:
+            if not isinstance(row, dict) or not isinstance(row.get('id'), str) or not row['id'] or row.get('pending'):
+                continue
+            amount = cents(row.get('amount'))
+            try:
+                seconds = int(row.get('posted'))
+                posted = datetime.fromtimestamp(seconds, zone).date().isoformat() if seconds > 0 else None
+            except (TypeError, ValueError, OverflowError, OSError):
+                posted = None
+            if amount and posted:
+                text = ' '.join(clean(row.get('description') or row.get('payee'), 160).split()) or 'No description'
+                rows.append((account['id'], clean(row['id'], 200), posted, amount, text))
+    return rows, complete
+
+
+def tracked(links):
+    """Bank accounts whose transactions can show a bill being paid. Savings aren't read."""
+    return {account for account, link in links.items() if link['target'] == 'spending' or link['target'].startswith('debt:')}
+
+
 class BankSync:
     def __init__(self, path, clock=time.time, http=https_request):
         self.path = path
@@ -176,6 +210,10 @@ class BankSync:
                        'connected REAL)')
             db.execute('CREATE TABLE IF NOT EXISTS status (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS links (account TEXT PRIMARY KEY, target TEXT, flip INTEGER)')
+            db.execute('CREATE TABLE IF NOT EXISTS transactions (account TEXT, id TEXT, posted TEXT, amount INTEGER, '
+                       'description TEXT, PRIMARY KEY (account, id))')
+            # Suggestions the person turned down.
+            db.execute('CREATE TABLE IF NOT EXISTS dismissed (ref TEXT, item TEXT, saved TEXT, PRIMARY KEY (ref, item))')
         os.chmod(path, 0o600)
 
     def connect(self):
@@ -223,6 +261,8 @@ class BankSync:
             with closing(self.connect()) as db, db:
                 db.execute('DELETE FROM links')
                 db.execute('DELETE FROM status')
+                db.execute('DELETE FROM transactions')
+                db.execute('DELETE FROM dismissed')
                 db.execute('INSERT OR REPLACE INTO connection VALUES (1, ?, ?)', (access, self.clock()))
             try:
                 return self._fetch(zone)
@@ -235,6 +275,8 @@ class BankSync:
             db.execute('DELETE FROM connection')
             db.execute('DELETE FROM links')
             db.execute('DELETE FROM status')
+            db.execute('DELETE FROM transactions')
+            db.execute('DELETE FROM dismissed')
 
     def fetch(self, zone, manual=False):
         with self.lock:
@@ -248,9 +290,17 @@ class BankSync:
         if found is None:
             raise ValueError('Connect SimpleFIN first.')
         base, header = split_access(found[0])
+        before = self.status()
         self._save_status(last_attempt=self.clock())
+        wanted = tracked(self.links())
+        query = 'balances-only=1&version=2'
+        if wanted:
+            # Ask for everything the first time an account is linked, then only for what's new.
+            caught_up = wanted <= set(before.get('history', [])) and before.get('last_sync')
+            days = (self.clock() - before['last_sync']) / 86400 + OVERLAP_DAYS if caught_up else FIRST_DAYS
+            query = f'version=2&start-date={int(self.clock() - min(days, FIRST_DAYS) * 86400)}'
         try:
-            status, body = self.http(base + '/accounts?balances-only=1&version=2', 'GET', {'Authorization': header})
+            status, body = self.http(base + '/accounts?' + query, 'GET', {'Authorization': header})
             if status == 403:
                 raise BankError('SimpleFIN refused FinCom. Access may have been turned off in SimpleFIN Bridge. '
                                 'Disconnect, then connect again with a new setup token.')
@@ -262,8 +312,34 @@ class BankSync:
         except BankError as error:
             self._save_status(problem=str(error))
             raise
-        self._save_status(problem=None, last_sync=self.clock(), accounts=accounts, messages=messages)
+        rows, complete = read_transactions(body, zone, wanted)
+        oldest = (datetime.fromtimestamp(self.clock(), zone).date() - timedelta(days=KEEP_DAYS)).isoformat()
+        with closing(self.connect()) as db, db:
+            db.executemany('INSERT OR REPLACE INTO transactions VALUES (?, ?, ?, ?, ?)', rows)
+            db.execute('DELETE FROM transactions WHERE posted < ?', (oldest,))
+            db.execute('DELETE FROM dismissed WHERE saved < ?', (oldest,))
+        self._save_status(problem=None, last_sync=self.clock(), accounts=accounts, messages=messages,
+                          history=sorted(set(before.get('history', [])) & wanted | complete))
         return accounts
+
+    def transactions(self):
+        with closing(self.connect()) as db:
+            return [dict(zip(('account', 'id', 'date', 'amount', 'text'), row)) for row in db.execute(
+                'SELECT account, id, posted, amount, description FROM transactions ORDER BY posted, account, id')]
+
+    def dismissed(self):
+        with closing(self.connect()) as db:
+            return set(db.execute('SELECT ref, item FROM dismissed'))
+
+    def dismiss(self, ref, item, today):
+        with closing(self.connect()) as db, db:
+            db.execute('INSERT OR REPLACE INTO dismissed VALUES (?, ?, ?)', (ref, item, today.isoformat()))
+
+    def _forget_unlinked(self, db):
+        """Keep no transactions for an account once it stops feeding the spending account or a debt."""
+        kept = tracked({account: {'target': target} for account, target in db.execute('SELECT account, target FROM links')})
+        db.execute(f"DELETE FROM transactions WHERE account NOT IN ({', '.join('?' * len(kept))})", sorted(kept))
+        return kept
 
     def set_links(self, links, targets):
         """`links` maps a SimpleFIN account id to {'target': ..., 'flip': ...}. An empty target unlinks it."""
@@ -286,6 +362,8 @@ class BankSync:
         with closing(self.connect()) as db, db:
             db.execute('DELETE FROM links')
             db.executemany('INSERT INTO links VALUES (?, ?, ?)', rows)
+            kept = self._forget_unlinked(db)
+        self._save_status(history=[account for account in self.status().get('history', []) if account in kept])
 
     def link(self, account, target, flip):
         with closing(self.connect()) as db, db:

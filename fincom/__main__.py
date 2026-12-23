@@ -13,10 +13,11 @@ from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 from .auth import COOKIE, SESSION_SECONDS, Auth, Locked, NotReady, WrongPassword, auth_path, set_from_terminal
+from .bankmatch import review
 from .banksync import BankError, BankSync, apply_balances, bank_path, create_account, targets
 from .backup import MAX_BACKUP, make_backup, read_backup
 from .data import Conflict, Store, mutate, subject
-from .planning import dashboard, future_income_plan, payoff_plan, projected_load, review_backlog, strategy_export
+from .planning import cash_outlook, dashboard, future_income_plan, payoff_plan, projected_load, review_backlog, strategy_export
 from .workbook import MAX_UPLOAD, read_workbook
 
 
@@ -176,6 +177,8 @@ class Handler(BaseHTTPRequestHandler):
                 response['history'] = self.server.store.history()
             if query.get('bank') == ['1']:
                 response['bank'] = self.server.bank.overview()
+            if query.get('cash') == ['1']:
+                response['payments'], response['cash'] = compare_with_bank(self.server, state, today)
             if query.get('security') == ['1']:
                 response['security'] = self.server.auth.overview(self.session_token())
             if query.get('payoff') == ['1']:
@@ -298,6 +301,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, {'recorded': []})
             elif path == '/api/bank/create':
                 self.send_json(200, create_from_bank(self.server, request, self.now()))
+            elif path == '/api/bank/dismiss':
+                ref, item = request.get('ref'), request.get('id')
+                found = compare_with_bank(self.server, self.server.store.read(), self.today())[0]['found']
+                if not isinstance(item, str) or found.get(item, {}).get('ref') != ref:
+                    raise ValueError('That suggestion changed. Reload to see the latest.')
+                bank.dismiss(ref, item, self.today())
+                self.send_json(200, {})
             elif path == '/api/bank/disconnect':
                 bank.disconnect()
                 self.send_json(200, {})
@@ -374,8 +384,20 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, {'revision': written['revision']})
 
 
-BANK_PATHS = {'/api/bank/connect', '/api/bank/links', '/api/bank/create', '/api/bank/sync', '/api/bank/disconnect'}
-BANK_FORMS = {'/api/bank/connect', '/api/bank/links', '/api/bank/create'}
+BANK_PATHS = {'/api/bank/connect', '/api/bank/links', '/api/bank/create', '/api/bank/sync', '/api/bank/dismiss',
+              '/api/bank/disconnect'}
+BANK_FORMS = {'/api/bank/connect', '/api/bank/links', '/api/bank/create', '/api/bank/dismiss'}
+
+
+def compare_with_bank(server, state, today):
+    """Bill payments the bank shows, and the cash left until payday."""
+    bank = server.bank
+    synced = bank.status().get('last_sync') if bank.connected() else None
+    if not synced:
+        return {'found': {}, 'missing': {}}, cash_outlook(state, today)
+    links = {account: link for account, link in bank.links().items() if link['target'] in targets(state)}
+    seen = review(state, bank.transactions(), links, today, datetime.fromtimestamp(synced, server.zone).date(), bank.dismissed())
+    return {'found': seen['found'], 'missing': seen['missing']}, cash_outlook(state, today, seen)
 
 
 def create_from_bank(server, request, now):

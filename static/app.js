@@ -242,6 +242,7 @@ function overview() {
         <p>${debt.known} with balances${debt.unknown ? ` · ${debt.unknown} need a statement balance` : ''}</p>
         <a class="button link" href="#debt">View debt tracker ${icon('arrow')}</a>
       </section>
+      ${cashPanel()}
       <section class="panel table-panel">
         ${panelHead(counts.expenses ? 'Bills and expenses' : 'Bills', 'Type what you paid and press Enter. Click a date or amount to change it.',
           `<div class="actions">${[['all', 'All'], ['todo', 'To pay'], ['paid', 'Completed'],
@@ -249,6 +250,7 @@ function overview() {
             .map(([key, title]) => filterButton(`${title} ${counts[key]}`, 'filter', key, filter)).join('')}
             ${period.index !== dashboard.upcoming_index ? button('Upcoming payday', 'period', {id: dashboard.upcoming_index, style: 'link small'}) : ''}</div>`)}
         ${payBar(ownItems)}
+        ${bankElsewhere()}
         ${counts.expenses ? `<div class="budget-line"><span>Recurring expenses</span>
           <span>${money(period.expense_budget)} planned · ${money(period.expense_spent)} spent · ${money(period.expense_remaining)} left to spend</span></div>` : ''}
         ${dataTable('bills', chosen, billRow)}
@@ -787,6 +789,7 @@ async function load() {
     if (payoffIncome) query.set('payoff_income', payoffIncome);
     if (payoffIncome && payoffIncomeRepeat) query.set('payoff_income_repeat', '1');
   }
+  if (page === 'overview') query.set('cash', '1');
   if (page === 'insights') query.set('insights', '1');
   if (page === 'future-income') query.set('future_income', '1');
   try {

@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 import sys
 from contextlib import closing
@@ -570,6 +571,16 @@ def restore_plan(state, identifier):
     drop_unused_quick_item(state, item)
 
 
+def bank_reference(state, value):
+    """Marks a payment as one the bank showed, so the same transaction is never recorded twice."""
+    if not isinstance(value, str) or not re.fullmatch('[0-9a-f]{16}', value):
+        raise ValueError('That bank payment isn’t valid. Reload and try again.')
+    for item in state['items']:
+        if any(payment.get('bank') == value for payment in item['payments']):
+            raise ValueError(f"That bank payment is already recorded for {item['name']}.")
+    return value
+
+
 def log_payment(state, payload, today, quick=False, settles=False):
     item = get_item(state, payload.get('id'))
     if item.get('plan_removed'):
@@ -588,6 +599,8 @@ def log_payment(state, payload, today, quick=False, settles=False):
         event['quick'] = True
     if settles:
         event['settles'] = True
+    if payload.get('bank') is not None:
+        event['bank'] = bank_reference(state, payload['bank'])
     item.pop('skipped_on', None)
     item['payments'].append(event)
 
@@ -617,7 +630,8 @@ def quick_item(state, payload, today):
             raise ValueError('This item is already marked paid. Open Details to log another payment.')
         amount = integer(payload.get('amount'), 'payment amount', minimum=1, optional=False)
         covers_minimum = row['paid'] + amount >= (item['minimum'] or 0)
-        log_payment(state, {'id': identifier, 'amount': amount, 'date': payload.get('date') or today.isoformat()},
+        log_payment(state, {'id': identifier, 'amount': amount, 'date': payload.get('date') or today.isoformat(),
+                            'bank': payload.get('bank')},
                     today, quick=True, settles=covers_minimum and not item.get('expense'))
     elif request == 'skip':
         if item.get('expense'):
