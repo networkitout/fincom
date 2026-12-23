@@ -31,8 +31,9 @@ RETRY_GAP = 3 * 60 * 60
 SYNC_HOUR = 6
 MESSAGE_LIMIT = 300
 KEEP_DAYS = 90
-# SimpleFIN answers for up to 90 days at a time, and suggests asking again for the last few so nothing slips through.
-FIRST_DAYS, OVERLAP_DAYS = 89, 10
+# SimpleFIN warns about requests for more than 45 days, so longer stretches go in parts. It suggests asking again for the
+# last few days so nothing slips through.
+FIRST_DAYS, REQUEST_DAYS, OVERLAP_DAYS = 88, 44, 10
 BAD_TOKEN = 'That doesn’t look like a SimpleFIN setup token. Copy the whole token from SimpleFIN Bridge and paste it again.'
 
 
@@ -127,6 +128,12 @@ def explanations(data):
     messages = [clean(error.get('msg')) for error in current if isinstance(error, dict)]
     messages += [clean(error) for error in older if isinstance(error, str)]
     return [message for message in messages if message]
+
+
+def needs_sign_in(data):
+    """Whether a bank wants the person to do something in SimpleFIN Bridge."""
+    errors = data.get('errlist') if isinstance(data.get('errlist'), list) else []
+    return any(isinstance(error, dict) and str(error.get('code')).startswith('con.') for error in errors)
 
 
 def refusal(status, body):
@@ -293,34 +300,51 @@ class BankSync:
         before = self.status()
         self._save_status(last_attempt=self.clock())
         wanted = tracked(self.links())
-        query = 'balances-only=1&version=2'
+        query, earlier = 'balances-only=1&version=2', None
         if wanted:
             # Ask for everything the first time an account is linked, then only for what's new.
             caught_up = wanted <= set(before.get('history', [])) and before.get('last_sync')
             days = (self.clock() - before['last_sync']) / 86400 + OVERLAP_DAYS if caught_up else FIRST_DAYS
-            query = f'version=2&start-date={int(self.clock() - min(days, FIRST_DAYS) * 86400)}'
+            recent = int(self.clock() - min(days, REQUEST_DAYS) * 86400)
+            query = f'version=2&start-date={recent}'
+            if days > REQUEST_DAYS:
+                earlier = f'version=2&start-date={int(self.clock() - min(days, FIRST_DAYS) * 86400)}&end-date={recent}'
         try:
-            status, body = self.http(base + '/accounts?' + query, 'GET', {'Authorization': header})
-            if status == 403:
-                raise BankError('SimpleFIN refused FinCom. Access may have been turned off in SimpleFIN Bridge. '
-                                'Disconnect, then connect again with a new setup token.')
-            if status == 402:
-                raise BankError('SimpleFIN Bridge says your subscription needs attention. Check it on the SimpleFIN website.')
-            if status != 200:
-                raise BankError(refusal(status, body))
+            body = self._ask(base, header, query)
             accounts, messages = read_accounts(body, zone)
         except BankError as error:
             self._save_status(problem=str(error))
             raise
+        sign_in = needs_sign_in(json.loads(body))
         rows, complete = read_transactions(body, zone, wanted)
+        if earlier:
+            try:
+                body = self._ask(base, header, earlier)
+                messages += read_accounts(body, zone)[1]
+                older, finished = read_transactions(body, zone, wanted)
+                rows, complete = older + rows, complete & finished
+            except BankError as error:
+                # Today's balances are still good. The next sync asks for the older part again.
+                messages, complete = messages + [str(error)], set()
         oldest = (datetime.fromtimestamp(self.clock(), zone).date() - timedelta(days=KEEP_DAYS)).isoformat()
         with closing(self.connect()) as db, db:
             db.executemany('INSERT OR REPLACE INTO transactions VALUES (?, ?, ?, ?, ?)', rows)
             db.execute('DELETE FROM transactions WHERE posted < ?', (oldest,))
             db.execute('DELETE FROM dismissed WHERE saved < ?', (oldest,))
-        self._save_status(problem=None, last_sync=self.clock(), accounts=accounts, messages=messages,
+        self._save_status(problem=None, last_sync=self.clock(), accounts=accounts, messages=list(dict.fromkeys(messages)), sign_in=sign_in,
                           history=sorted(set(before.get('history', [])) & wanted | complete))
         return accounts
+
+    def _ask(self, base, header, query):
+        status, body = self.http(base + '/accounts?' + query, 'GET', {'Authorization': header})
+        if status == 403:
+            raise BankError('SimpleFIN refused FinCom. Access may have been turned off in SimpleFIN Bridge. '
+                            'Disconnect, then connect again with a new setup token.')
+        if status == 402:
+            raise BankError('SimpleFIN Bridge says your subscription needs attention. Check it on the SimpleFIN website.')
+        if status != 200:
+            raise BankError(refusal(status, body))
+        return body
 
     def transactions(self):
         with closing(self.connect()) as db:
@@ -386,7 +410,7 @@ class BankSync:
         status, links = self.status(), self.links()
         return {'connected': True, 'connected_at': found[1], 'last_sync': status.get('last_sync'),
                 'last_attempt': status.get('last_attempt'), 'problem': status.get('problem'),
-                'messages': status.get('messages', []), 'recorded_at': status.get('recorded_at'),
+                'messages': status.get('messages', []), 'sign_in': status.get('sign_in', False), 'recorded_at': status.get('recorded_at'),
                 'accounts': [{**account, 'link': links.get(account['id'])} for account in status.get('accounts', [])]}
 
     def note_recorded(self):

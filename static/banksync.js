@@ -116,7 +116,8 @@ function bankPanel() {
       <p class="subtext">To find bill payments, FinCom keeps 90 days of transactions for the spending account and debts you link. They stay out
         of backups, exports, and the Claude connector.</p>
       ${problems.length ? callout(problems.map(text => `<p>${h(text)}</p>`).join('') +
-        '<p>Problems with a bank’s sign-in are fixed in SimpleFIN Bridge.</p>', 'amber') : ''}
+        (bank.sign_in ? `<p>Fix this at <a href="${simplefinBridge}" target="_blank" rel="noopener noreferrer">SimpleFIN Bridge</a>, then
+          choose Sync now.</p>` : ''), 'amber') : ''}
       ${bank.accounts.length ? form('bank-links', `<div class="stack">${bank.accounts.map(bankRow).join('')}</div>`, 'Save links')
         : '<p class="subtext">SimpleFIN hasn’t listed any accounts yet. Connect banks in SimpleFIN Bridge, then choose Sync now.</p>'}
     </div></section>`;

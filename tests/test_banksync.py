@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 from fincom.banksync import (BankError, BankSync, SOURCE, apply_balances, claim_url, https_request, read_accounts,
@@ -210,7 +211,7 @@ class TransactionTest(BankCase):
         return self.bridge.calls[-1][1]
 
     def start(self, url):
-        return round((self.clock.now - int(url.rsplit('start-date=', 1)[1])) / 86400)
+        return round((self.clock.now - int(parse_qs(urlsplit(url).query)['start-date'][0])) / 86400)
 
     def test_nothing_is_downloaded_until_an_account_is_linked(self):
         self.assertIn('balances-only=1', self.sync())
@@ -230,17 +231,49 @@ class TransactionTest(BankCase):
 
     def test_the_first_sync_reaches_back_and_later_ones_overlap(self):
         self.link(check='spending')
-        self.assertEqual(self.start(self.sync()), 89)
+        self.assertEqual(self.start(self.sync()), 88)
         self.assertEqual(self.start(self.sync(1)), 11)
         self.link(check='spending', card='debt:d1')
-        self.assertEqual(self.start(self.sync(1)), 89, 'A newly linked account needs its history.')
-        self.assertEqual(self.start(self.sync(200)), 89, 'SimpleFIN answers for 90 days at most.')
+        self.assertEqual(self.start(self.sync(1)), 88, 'A newly linked account needs its history.')
+        self.assertEqual(self.start(self.sync(200)), 88)
+
+    def test_no_request_covers_more_than_45_days_and_none_are_skipped(self):
+        self.link(check='spending')
+        self.bridge.calls.clear()
+        self.sync()
+        recent, earlier = (parse_qs(urlsplit(url).query) for _, url, _ in self.bridge.calls)
+        self.assertEqual(recent['start-date'], earlier['end-date'])
+        self.assertNotIn('end-date', recent)
+        spans = [self.clock.now - int(recent['start-date'][0]), int(earlier['end-date'][0]) - int(earlier['start-date'][0])]
+        self.assertLess(max(spans), 45 * 86400)
+
+    def test_balances_are_kept_when_the_older_part_fails(self):
+        self.link(check='spending')
+        good = self.bridge.accounts
+        answers = [good, (500, b'')]
+        self.bank.http = lambda *args: answers.pop(0)
+        self.assertEqual(len(self.bank.fetch(ZONE)), 3)
+        overview = self.bank.overview()
+        self.assertIsNone(overview['problem'])
+        self.assertIn('error 500', overview['messages'][0])
+        self.assertEqual(len(self.bank.transactions()), 1)
+        self.bank.http = self.bridge
+        self.assertEqual(self.start(self.sync(1)), 88, 'The next sync tries the older part again.')
+        self.assertEqual(self.bank.overview()['messages'], [])
+
+    def test_only_a_banks_own_trouble_points_to_simplefin(self):
+        self.link(check='spending')
+        for code, expected in (('gen.api', False), ('con.auth', True), ('act.failed', False)):
+            self.send(errlist=[{'code': code, 'msg': 'Something'}])
+            self.sync(1)
+            with self.subTest(code=code):
+                self.assertEqual((self.bank.overview()['messages'], self.bank.overview()['sign_in']), (['Something'], expected))
 
     def test_an_account_with_trouble_is_asked_for_everything_again(self):
         self.link(check='spending')
         self.send(errlist=[{'code': 'act.failed', 'msg': 'Try later', 'account_id': 'check'}])
         self.sync()
-        self.assertEqual(self.start(self.sync(1)), 89)
+        self.assertEqual(self.start(self.sync(1)), 88)
 
     def test_old_unposted_and_unreadable_transactions_are_dropped(self):
         self.link(check='spending')
