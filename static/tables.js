@@ -6,7 +6,7 @@
 const tables = {};        // Column tables by name. See addTable().
 const editors = {};       // Click-to-edit fields by record kind: {fields, find(id), value(row, field), save(row, field, entry, control)}.
 const amountForms = {};   // Amount boxes by kind: {save(form, input, control), skips(id)}.
-const workPages = ['overview', 'bills', 'debt'];
+const workPages = ['overview', 'bills', 'debt', 'insights'];
 
 const drafts = new Map();     // Amounts typed but not saved, by "kind:id".
 const reopened = new Set();   // Finished rows showing their amount box again, by "kind:id".

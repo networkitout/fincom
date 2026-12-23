@@ -3,7 +3,7 @@ import io
 import json
 import stat
 import urllib.error
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -476,6 +476,41 @@ class BankServerTest(ServerTest):
         self.assertEqual(status, 502)
         self.assertIn('claimed', body['error'])
         self.assertEqual(self.post('/api/bank/links', {'links': {'unknown': {'target': 'spending'}}})[0], 400)
+
+    def test_payees_are_sorted_into_expenses_and_surprises_are_dismissed(self):
+        today = datetime.now(ZONE).date()
+        state = self.server.store.read()
+        mutate(state, 'expense', dict(name='Groceries', category='Groceries', scope='paycheck', typical=40000, active=True,
+                                      frequency='biweekly', every_two_weeks_from=today.isoformat()), today)
+        self.server.store.write(state['revision'], state)
+        food = state['bills'][-1]['id']
+        bought = [('t1', 0, '-61.50', 'KROGER 12'), ('t2', 2, '-15.99', 'STREAMBOX'), ('t3', 32, '-15.99', 'STREAMBOX')]
+        self.bridge.accounts = (200, account_set({'id': 'check', 'name': 'Checking', 'balance': '2400.00', 'balance-date': stamp(today), 'transactions': [
+            {'id': key, 'posted': stamp(today - timedelta(days=ago)), 'amount': amount, 'description': text} for key, ago, amount, text in bought]}))
+        self.server.bank.clock = lambda: float(stamp(today, 9))
+        self.post('/api/bank/connect', {'token': TOKEN})
+        self.post('/api/bank/links', {'links': {'check': {'target': 'spending', 'flip': False}}})
+        self.server.bank.fetch(ZONE)
+        spending = lambda: self.request('GET', '/api/view?insights=1')[1]['spending']
+        self.assertEqual({row['id']: row['to'] for row in spending()['payees']}, {'KROGER': '', 'STREAMBOX': ''})
+        for bad in ({}, {'payee': 'NOBODY', 'to': food}, {'payee': 'KROGER', 'to': 'other'}, {'payee': ['KROGER'], 'to': food}, {'payee': 'KROGER'}):
+            self.assertEqual(self.post('/api/bank/payee', bad)[0], 400)
+        self.assertEqual(self.post('/api/bank/payee', {'payee': 'KROGER', 'to': food})[0], 200)
+        self.assertEqual({row['id']: row['to'] for row in spending()['payees']}, {'KROGER': food, 'STREAMBOX': ''})
+        view = self.request('GET', '/api/view?cash=1')[1]
+        (occurrence, seen), = view['payments']['occurrences'].items()
+        self.assertEqual((occurrence, seen['amount'], view['notices']), (f'{food}@{today}', 6150, 1))
+        self.assertEqual(view['cash']['unpaid'], 33850)
+        self.assertNotIn('KROGER', json.dumps(view['state']))
+        notice, = spending()['notices']
+        self.assertEqual(self.post('/api/bank/dismiss', {'id': notice['id'], 'ref': 'x'})[0], 400)
+        self.assertEqual(self.post('/api/bank/dismiss', {'id': notice['id'], 'ref': notice['ref']})[0], 200)
+        self.assertEqual(spending()['notices'], [])
+        self.assertEqual(self.post('/api/bank/payee', {'payee': 'KROGER', 'to': ''})[0], 200)
+        self.assertEqual(self.server.bank.sorting(), {})
+        self.server.bank.sort_payee('KROGER', food)
+        self.server.bank.disconnect()
+        self.assertEqual(self.server.bank.sorting(), {})
 
     def test_a_bill_payment_is_offered_confirmed_and_dismissed(self):
         today = datetime.now(ZONE).date()

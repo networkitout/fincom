@@ -296,7 +296,7 @@ class ServerAuthTest(AuthCase):
                  '/api/backup/recovery', '/api/anything', '/API/view', '//api/view', '/api/view/', '/anything']
         writes = ['/api/mutate', '/api/import', '/api/backup/preview', '/api/backup/restore', '/api/sign-out',
                   '/api/connector-key', '/api/connector-key/remove', '/api/bank/connect', '/api/bank/links',
-                  '/api/bank/sync', '/api/bank/disconnect', '/api/bank/create', '/api/bank/dismiss',
+                  '/api/bank/sync', '/api/bank/disconnect', '/api/bank/create', '/api/bank/dismiss', '/api/bank/payee',
                   '/api/sign-out-others', '/api/password', '/api/sign-in/', '/api/anything']
         for cookie in (None, 'fincom_session=', 'fincom_session=guess', 'other=1'):
             for method, paths in (('GET', reads), ('POST', writes)):

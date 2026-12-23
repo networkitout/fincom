@@ -32,9 +32,11 @@ editors.item = {
 
 // What the bank shows for a bill: a payment to confirm, or an autopay draft that hasn't appeared.
 const bankFound = row => view.payments?.found[row.id];
+// Purchases for an expense beyond what's already logged.
+const bankBought = row => view.payments?.occurrences[row.id];
 const bankMissing = row => row.assumed > 0 && Boolean(view.payments?.missing[row.id]);
 
-amountForms.pay = {save: payBill, skips: id => getItem(id)?.expense};
+amountForms.pay = {save: payBill, skips: id => getItem(id)?.expense && !view.payments?.occurrences[id]};
 
 const needsPayment = row => row.remaining > 0 || row.status === 'Amount needed';
 
@@ -108,7 +110,7 @@ function payCell(row) {
     }) + bankNote(row) + budgetOffer(row);
   }
   const form = amountForm('pay', row, {
-    suggested: bankFound(row)?.amount ?? (row.expense || !row.remaining ? null : row.remaining),
+    suggested: bankFound(row)?.amount ?? bankBought(row)?.amount ?? (row.expense || !row.remaining ? null : row.remaining),
     label: `Amount ${row.expense ? 'spent on' : 'paid for'} ${row.name}`, submit: row.expense ? 'Log' : 'Mark paid',
     submitLabel: row.expense ? `Log spending on ${row.name}` : `Mark ${row.name} paid`,
     extra: row.expense || row.skipped ? '' : `<button type="button" class="button link small skip-button" data-command="skip-bill"
@@ -123,6 +125,7 @@ function payCell(row) {
 // An unpaid bill's amount box is already filled with what the bank shows, so Mark paid confirms it. An autopay stamp has
 // no box, so it gets its own button.
 function bankNote(row) {
+  if (row.expense) return row.expense_closed ? '' : spendingNote(row);
   const found = bankFound(row);
   const action = (operation, label, spoken, style = 'link') => `<button type="button" class="button small ${style}" data-command="bank-payment"
     data-id="${h(row.id)}" data-operation="${operation}" data-key="${h(`bank:${operation}:${row.id}`)}"
@@ -140,20 +143,23 @@ function bankNote(row) {
 
 // Payments found for bills in other pay periods, which this list doesn't show.
 function bankElsewhere() {
-  const {found = {}, missing = {}} = view.payments ?? {};
+  const {found = {}, missing = {}, occurrences = {}} = view.payments ?? {};
+  const {active_index: active} = view.dashboard;
   const periods = new Map();
-  for (const [rows, kind] of [[found, 'found'], [missing, 'missing']]) {
+  for (const [rows, kind] of [[found, 'found'], [missing, 'missing'], [occurrences, 'bought']]) {
     for (const {period} of Object.values(rows)) {
-      if (period === selectedPeriod().index) continue;
-      if (!periods.has(period)) periods.set(period, {found: 0, missing: 0});
+      // Spending from an earlier pay period is offered on its row, but it isn't worth a reminder.
+      if (period === selectedPeriod().index || (kind === 'bought' && period !== active)) continue;
+      if (!periods.has(period)) periods.set(period, {found: 0, missing: 0, bought: 0});
       periods.get(period)[kind] += 1;
     }
   }
   return [...periods].sort(([first], [second]) => second - first).map(([period, counts]) => {
     const parts = [counts.found && `${counts.found} bank ${counts.found === 1 ? 'payment' : 'payments'} to confirm`,
-      counts.missing && `${counts.missing} autopay ${counts.missing === 1 ? 'draft' : 'drafts'} not seen at your bank`].filter(Boolean);
+      counts.missing && `${counts.missing} autopay ${counts.missing === 1 ? 'draft' : 'drafts'} not seen at your bank`,
+      counts.bought && `${counts.bought} ${counts.bought === 1 ? 'expense' : 'expenses'} with spending to log`].filter(Boolean);
     const ago = selectedPeriod().index - period;
-    const when = Math.abs(ago) === 1 ? `the ${ago > 0 ? 'previous' : 'next'} pay period` : `${Math.abs(ago)} pay periods ${ago > 0 ? 'ago' : 'ahead'}`;
+    const when = period === active ? 'the current pay period' : Math.abs(ago) === 1 ? `the ${ago > 0 ? 'previous' : 'next'} pay period` : `${Math.abs(ago)} pay periods ${ago > 0 ? 'ago' : 'ahead'}`;
     return `<div class="budget-line"><span>${parts.join(' · ')} in ${when}</span>
       ${button('Show', 'period', {id: period, style: 'link small', title: `Show ${parts.join(' and ')} in ${when}`})}</div>`;
   }).join('');
@@ -222,7 +228,7 @@ function payBill(form, input, control) {
     `${money(amount)} is far above the ${money(target)} planned for ${row.name}. Mark it paid again to confirm.`)) return;
   const paid = row.paid + amount;
   const short = (row.minimum ?? 0) - paid;
-  const found = bankFound(row);
+  const found = bankFound(row) ?? bankBought(row);
   const matched = found?.amount === amount;
   const under = target - paid;
   const note = row.expense ? '' : short > 0 ? ` ${money(short)} more meets the minimum.` : under > 0 ? ` That’s ${money(under)} under budget.` : '';
@@ -232,7 +238,7 @@ function payBill(form, input, control) {
     skipBill(row, control);
     return;
   }
-  const details = matched ? {date: found.date, bank: found.ref} : {date: recordDate('pay')};
+  const details = matched ? {date: found.date, ...(found.ref ? {bank: found.ref} : {})} : {date: recordDate('pay')};
   queueRowAction(control, 'quick-item', {id, operation: 'paid', amount, ...details}, message, () => {
     drafts.delete(`pay:${id}`);
     reopened.delete(`pay:${id}`);

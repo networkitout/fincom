@@ -18,6 +18,7 @@ from .banksync import BankError, BankSync, apply_balances, bank_path, create_acc
 from .backup import MAX_BACKUP, make_backup, read_backup
 from .data import Conflict, Store, mutate, subject
 from .planning import cash_outlook, dashboard, future_income_plan, payoff_plan, projected_load, review_backlog, strategy_export
+from .spending import IGNORE, analyze, payee
 from .workbook import MAX_UPLOAD, read_workbook
 
 
@@ -26,6 +27,7 @@ FILES = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascrip
          '/tables.js': ('tables.js', 'text/javascript'), '/billpay.js': ('billpay.js', 'text/javascript'),
          '/consolidation.js': ('consolidation.js', 'text/javascript'),
          '/signin.js': ('signin.js', 'text/javascript'), '/banksync.js': ('banksync.js', 'text/javascript'),
+         '/spending.js': ('spending.js', 'text/javascript'),
          '/directory.js': ('directory.js', 'text/javascript'), '/debts.js': ('debts.js', 'text/javascript'),
          '/styles.css': ('styles.css', 'text/css'), '/favicon.svg': ('favicon.svg', 'image/svg+xml'),
          '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json'),
@@ -169,6 +171,8 @@ class Handler(BaseHTTPRequestHandler):
                         'backup_reminder_days': getattr(self.server, 'backup_reminder_days', 30)}
             if query.get('insights') == ['1']:
                 response['insights'] = projected_load(state, today)
+                seen, _ = compare_with_bank(self.server, state, today)
+                response['spending'] = {key: seen[key] for key in ('payees', 'expenses', 'notices', 'since')}
             if query.get('bill_reviews') == ['1']:
                 backlog = review_backlog(state, today)
                 response['bill_reviews'] = backlog['rows']
@@ -178,7 +182,9 @@ class Handler(BaseHTTPRequestHandler):
             if query.get('bank') == ['1']:
                 response['bank'] = self.server.bank.overview()
             if query.get('cash') == ['1']:
-                response['payments'], response['cash'] = compare_with_bank(self.server, state, today)
+                seen, response['cash'] = compare_with_bank(self.server, state, today)
+                response['payments'] = {key: seen[key] for key in ('found', 'missing', 'occurrences')}
+                response['notices'] = len(seen['notices'])
             if query.get('security') == ['1']:
                 response['security'] = self.server.auth.overview(self.session_token())
             if query.get('payoff') == ['1']:
@@ -303,10 +309,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, create_from_bank(self.server, request, self.now()))
             elif path == '/api/bank/dismiss':
                 ref, item = request.get('ref'), request.get('id')
-                found = compare_with_bank(self.server, self.server.store.read(), self.today())[0]['found']
-                if not isinstance(item, str) or found.get(item, {}).get('ref') != ref:
+                seen = compare_with_bank(self.server, self.server.store.read(), self.today())[0]
+                shown = {**{key: row['ref'] for key, row in seen['found'].items()}, **{row['id']: row['ref'] for row in seen['notices']}}
+                if not isinstance(item, str) or not ref or shown.get(item) != ref:
                     raise ValueError('That suggestion changed. Reload to see the latest.')
                 bank.dismiss(ref, item, self.today())
+                self.send_json(200, {})
+            elif path == '/api/bank/payee':
+                name, target = request.get('payee'), request.get('to')
+                expenses = {row['id'] for row in self.server.store.read()['bills'] if row['active'] and row.get('expense')}
+                if not isinstance(name, str) or name not in {payee(row['text']) for row in bank.transactions()}:
+                    raise ValueError('That payee is no longer in your transactions. Reload to see the latest.')
+                if not isinstance(target, str) or target not in {'', IGNORE, *expenses}:
+                    raise ValueError('Choose a recurring expense that still exists.')
+                bank.sort_payee(name, target)
                 self.send_json(200, {})
             elif path == '/api/bank/disconnect':
                 bank.disconnect()
@@ -384,20 +400,24 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, {'revision': written['revision']})
 
 
-BANK_PATHS = {'/api/bank/connect', '/api/bank/links', '/api/bank/create', '/api/bank/sync', '/api/bank/dismiss',
+BANK_PATHS = {'/api/bank/connect', '/api/bank/links', '/api/bank/create', '/api/bank/sync', '/api/bank/dismiss', '/api/bank/payee',
               '/api/bank/disconnect'}
-BANK_FORMS = {'/api/bank/connect', '/api/bank/links', '/api/bank/create', '/api/bank/dismiss'}
+BANK_FORMS = {'/api/bank/connect', '/api/bank/links', '/api/bank/create', '/api/bank/dismiss', '/api/bank/payee'}
 
 
 def compare_with_bank(server, state, today):
-    """Bill payments the bank shows, and the cash left until payday."""
+    """Bill payments, spending, and surprises the bank shows, and the cash left until payday."""
     bank = server.bank
     synced = bank.status().get('last_sync') if bank.connected() else None
     if not synced:
-        return {'found': {}, 'missing': {}}, cash_outlook(state, today)
+        nothing = {'found': {}, 'missing': {}, 'occurrences': {}, 'payees': [], 'expenses': [], 'notices': [], 'since': None}
+        return nothing, cash_outlook(state, today)
     links = {account: link for account, link in bank.links().items() if link['target'] in targets(state)}
-    seen = review(state, bank.transactions(), links, today, datetime.fromtimestamp(synced, server.zone).date(), bank.dismissed())
-    return {'found': seen['found'], 'missing': seen['missing']}, cash_outlook(state, today, seen)
+    transactions, sorting, dismissed = bank.transactions(), bank.sorting(), bank.dismissed()
+    synced = datetime.fromtimestamp(synced, server.zone).date()
+    seen = review(state, transactions, links, today, synced, dismissed, lambda text: sorting.get(payee(text), IGNORE) != IGNORE)
+    seen = {**seen, **analyze(state, transactions, links, today, synced, seen, sorting, dismissed)}
+    return seen, cash_outlook(state, today, seen)
 
 
 def create_from_bank(server, request, now):

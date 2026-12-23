@@ -626,7 +626,9 @@ def quick_item(state, payload, today):
         if not item.pop('verified_on', None):
             raise ValueError('This item has no verification to undo.')
     elif request == 'paid':
-        if row['settled'] and not row['assumed'] and not row['skipped']:
+        # Spending can go past its budget, so only a closed expense is finished.
+        finished = row.get('expense_closed') if item.get('expense') else row['settled']
+        if finished and not row['assumed'] and not row['skipped']:
             raise ValueError('This item is already marked paid. Open Details to log another payment.')
         amount = integer(payload.get('amount'), 'payment amount', minimum=1, optional=False)
         covers_minimum = row['paid'] + amount >= (item['minimum'] or 0)

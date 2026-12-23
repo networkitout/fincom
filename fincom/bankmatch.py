@@ -112,21 +112,23 @@ class Matcher:
 def recorded_payments(state):
     for item in state['items']:
         for payment in item['payments']:
-            yield {'key': payment['id'], 'bill': item['bill_id'], 'name': item['name'], **payment}
+            yield {'key': payment['id'], 'bill': item['bill_id'], 'name': item['name'], 'expense': bool(item.get('expense')), **payment}
     for entry in state.get('consolidations', []):
         for index, payment in enumerate(entry['payments']):
             yield {'key': f"{entry['id']}-{index}", 'bill': None, 'name': payment['name'], 'date': entry['date'],
-                   'amount': payment['paid'], 'loan': True}
+                   'amount': payment['paid'], 'loan': True, 'expense': False}
 
 
 def settle_recorded(state, matcher):
-    """Set aside transactions for payments already in FinCom. Returns what's left, and the payments that left the
-    spending account."""
-    free, cleared = list(matcher.events), set()
+    """Set aside transactions for payments already in FinCom. Returns what's left, the payments that left the
+    spending account, and the references of transactions that paid a bill."""
+    free, cleared, planned = list(matcher.events), set(), set()
     waiting = []
 
     def take(payment, event):
         free.remove(event)
+        if not payment['expense']:
+            planned.update(event['refs'])
         if event['spent']:
             cleared.add(payment['key'])
 
@@ -156,7 +158,7 @@ def settle_recorded(state, matcher):
             if near:
                 take(payment, min(near, key=lambda event: abs(days_apart(event['date'], payment['date']))))
                 waiting.remove(payment)
-    return free, cleared
+    return free, cleared, planned
 
 
 def outside(row, when):
@@ -182,7 +184,7 @@ def score(matcher, event, row):
     return strength * 50 + (30 if exact else 15 if close else 0) - abs(away), strength
 
 
-def review(state, transactions, links, today, synced, dismissed=()):
+def review(state, transactions, links, today, synced, dismissed=(), everyday=lambda text: False):
     """Compare the plan with the bank.
 
     found     bill occurrences the bank shows a payment for, waiting to be confirmed
@@ -190,6 +192,9 @@ def review(state, transactions, links, today, synced, dismissed=()):
     cleared   recorded payments that have left the spending account
     deposits  money that arrived in the spending account
     since     the first day of spending account history, or None without any
+    planned   references of transactions that belong to a bill or a debt, so they aren't everyday spending
+
+    `everyday` says whether a description belongs to a payee the person sorted into an expense.
     """
     first = {}
     deposits = []
@@ -202,7 +207,11 @@ def review(state, transactions, links, today, synced, dismissed=()):
         if link['target'] == 'spending' and amount > 0:
             deposits.append({'date': row['date'], 'amount': amount})
     matcher = Matcher(state, payments_seen(state, transactions, links))
-    free, cleared = settle_recorded(state, matcher)
+    free, cleared, planned = settle_recorded(state, matcher)
+    free = [event for event in free if not (event['spent'] and not event['debt'] and everyday(event['text']))]
+    for event in free:
+        if event['debt']:
+            planned |= event['refs']
     rows = [decorate(row, today) for row in schedule(state, today - timedelta(days=LOOK_BACK), today + timedelta(days=EARLY + 1))]
     rows = [row for row in rows if row['scope'] == 'paycheck' and not row.get('expense') and not row.get('plan_removed')
             and not row['duplicate'] and not row['skipped'] and (row['assumed'] or not row['settled'])]
@@ -224,6 +233,7 @@ def review(state, transactions, links, today, synced, dismissed=()):
             continue
         used.add(number)
         event = free[number]
+        planned |= event['refs']
         found[row['id']] = {'ref': min(event['refs']), 'date': min(event['date'], today.isoformat()), 'amount': event['amount'],
                             'text': event['text'], 'spent': event['spent'],
                             'period': period_index(state['settings'], date.fromisoformat(row['scheduled_on']))}
@@ -235,4 +245,5 @@ def review(state, transactions, links, today, synced, dismissed=()):
         if (row['assumed'] and row['id'] not in found and starts and days_apart(due, min(starts)) >= 3
                 and days_apart(synced.isoformat(), due) >= DRAFT_GRACE):
             missing[row['id']] = {'period': period_index(state['settings'], date.fromisoformat(row['scheduled_on']))}
-    return {'found': found, 'missing': missing, 'cleared': cleared, 'deposits': deposits, 'since': first.get('spending')}
+    return {'found': found, 'missing': missing, 'cleared': cleared, 'deposits': deposits, 'since': first.get('spending'),
+            'planned': planned}

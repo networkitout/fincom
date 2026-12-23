@@ -1,6 +1,6 @@
 # FinCom design system
 
-Read this before changing anything people see. Overview, the Bill directory, and the Debt tracker follow it today. New pages and changes to older ones should too.
+Read this before changing anything people see. Overview, the Bill directory, the Debt tracker, and **Everyday spending** on Insights follow it today. New pages and changes to older ones should too.
 
 The code is the source of truth for how things work, and this file is the source of truth for how they should look and behave:
 
@@ -8,7 +8,7 @@ The code is the source of truth for how things work, and this file is the source
 | --- | --- |
 | Colors, sizes, and component styles | `static/styles.css` |
 | Working tables: columns, amount boxes, editing, stamps, keyboard | `static/tables.js` |
-| Pages built on them | `static/billpay.js`, `static/directory.js`, `static/debts.js` |
+| Pages built on them | `static/billpay.js`, `static/directory.js`, `static/debts.js`, `static/spending.js` |
 | Headings, panels, buttons, badges, dialogs, messages | `static/app.js` |
 | Signing in | `static/signin.js` |
 | Rules a test can check | `tests/test_design_system.py` |
@@ -132,8 +132,22 @@ When the bank shows something about a row, put one `.bank-match` note under the 
 
 - **Payment found:** green text with the amount, the date, and the bank's own description, so people can judge the match. On an unpaid row the amount box is already filled with the bank's amount, and **Mark paid** confirms it with the bank's date. A dashed Autopay stamp gets a **Confirm** button. **Not this bill** always sits beside it.
 - **Draft not seen:** amber text under the Autopay stamp, with **It was paid** and **It didn’t draft**.
-- FinCom must never mark a bill paid from a match by itself.
+- **Purchases for an expense:** green text with the total, the latest date, how many, and where, built by `spendingNote()`. The amount box holds only what isn't logged yet. A spent budget has a stamp and no box, so it gets a **Log** button with the amount.
+- FinCom must never mark a bill paid or log spending from a match by itself.
 - When matches belong to rows the list isn't showing, say how many and where in a `.budget-line` under the status bar, with **Show**.
+
+### Sorting
+
+When the person sorts many records once, as with payees on Insights, use a working table with one click-to-edit `choice`.
+
+- Start on a **To sort** filter with the largest amounts first, and show 12 rows with **Show all** below them.
+- A sorted row leaves the list, and focus moves to the row that takes its place.
+- Show "Not sorted" as plain text. It's a choice and not a gap, so it isn't an amber **Add**.
+- What sorting makes possible, such as an average, goes above the table in a `.budget-line` with its one action.
+
+### Surprises
+
+Something FinCom noticed that no row on the page stands for goes in the **Surprises** panel on Insights, as an `.insight` card. The heading says what happened, with the amount. The line below gives the evidence: the amounts, the dates, and the account. It has at most one action and a way to dismiss it for good. Overview only says how many there are, in a `.budget-line` with a link. Show nothing that is only a guess, because a false alarm makes people ignore the next one.
 
 ### Cash until payday
 
@@ -241,5 +255,5 @@ Numbers that line up use `.money`, which makes digits the same width.
 
 ## Not yet converted
 
-- Future income, Payoff plan, Insights, and Settings still use `gridTable()` and edit in dialogs.
+- Future income, Payoff plan, Settings, and the rest of Insights still use `gridTable()` and edit in dialogs.
 - Some older styles have literal colors and sizes. Replace them with tokens when you change those rules, and lower `OLD_LITERAL_COLORS` in the test.

@@ -113,7 +113,7 @@ function bankPanel() {
       ${button('Disconnect', 'bank-disconnect', {style: 'small', title: 'Disconnect SimpleFIN'})}</div>`)}
     <div class="panel-body stack">
       <p class="subtext">${checked} FinCom checks every morning. A balance you enter yourself with a later date is kept.</p>
-      <p class="subtext">To find bill payments, FinCom keeps 90 days of transactions for the spending account and debts you link. They stay out
+      <p class="subtext">To find bill payments and add up spending, FinCom keeps 90 days of transactions for the spending account and debts you link. They stay out
         of backups, exports, and the Claude connector.</p>
       ${problems.length ? callout(problems.map(text => `<p>${h(text)}</p>`).join('') +
         (bank.sign_in ? `<p>Fix this at <a href="${simplefinBridge}" target="_blank" rel="noopener noreferrer">SimpleFIN Bridge</a>, then

@@ -368,10 +368,14 @@ def cash_outlook(state, today, bank=None):
     start, end = payday(settings, index), payday(settings, index + 1)
     bank = bank if bank and bank['since'] else None
     found = {key: row for key, row in (bank['found'] if bank else {}).items() if row['spent']}
+    # Purchases already made have left the balance, so they no longer count as budget still to spend.
+    bought = bank.get('occurrences', {}) if bank else {}
     rows = [decorate(row, today) for row in schedule(state, start - timedelta(days=45), end)]
     rows = [row for row in rows if row['scope'] == 'paycheck']
 
     def left_to_pay(row):
+        if row.get('expense'):
+            return max(0, row['remaining'] - bought.get(row['id'], {}).get('amount', 0))
         # The balance already reflects a payment the bank shows, whether or not it's been confirmed.
         seen = found.get(row['id'], {}).get('amount', 0)
         return 0 if seen and seen >= (row['remaining_min'] or 0) else max(0, row['remaining'] - seen)

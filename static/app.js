@@ -251,6 +251,7 @@ function overview() {
             ${period.index !== dashboard.upcoming_index ? button('Upcoming payday', 'period', {id: dashboard.upcoming_index, style: 'link small'}) : ''}</div>`)}
         ${payBar(ownItems)}
         ${bankElsewhere()}
+        ${noticeLine()}
         ${counts.expenses ? `<div class="budget-line"><span>Recurring expenses</span>
           <span>${money(period.expense_budget)} planned · ${money(period.expense_spent)} spent · ${money(period.expense_remaining)} left to spend</span></div>` : ''}
         ${dataTable('bills', chosen, billRow)}
@@ -448,7 +449,8 @@ function insightsPage() {
   const expenseTotal = forecast.expense_outflow.reduce((sum, value) => sum + value, 0);
   return heading('Insights', 'Review uneven pay periods and prepare your next debt payoff plan.',
     button('Export strategy data', 'export', {symbol: 'download', style: 'primary'})) +
-    `<section class="panel forecast-panel">
+    spendingPanels() +
+    `<section class="panel forecast-panel section">
       ${panelHead('Recurring expense forecast', 'Spending set aside in the next 16 paychecks.')}
       <div class="panel-body stack">
         ${expenseTotal ? `<div class="forecast-totals">
@@ -863,8 +865,9 @@ function confirmRestore(file, preview) {
     ${button('Choose a different file', 'restore-select', {style: 'link small'})}`, 'Replace workspace'));
 }
 
-function billDialog(id) {
-  const row = getBill(id) || {scope: 'paycheck', autopay: 'unknown', active: true};
+// draft fills in a new bill, such as one found in bank transactions.
+function billDialog(id, draft = {}) {
+  const row = getBill(id) || {scope: 'paycheck', autopay: 'unknown', active: true, ...draft};
   const linked = view.state.debts.find(debt => debt.bill_id === id);
   const categoryOptions = [...new Set([...categories, row.category].filter(Boolean))].map(item => [item, item]);
   openDialog(id ? row.name : 'Add recurring bill', form('bill', `<div class="form-grid">

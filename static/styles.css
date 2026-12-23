@@ -726,6 +726,9 @@ dialog .callout { margin-bottom: 0; }
 /* What the bank shows, on Overview */
 .overview-grid .cash-panel { grid-column: 1 / -1; min-width: 0; }
 .cash-panel .panel-head { flex-wrap: wrap; }
+.table-more { padding: var(--space-2) var(--space-5) var(--space-3); }
+.budget-line .button.link { vertical-align: baseline; }
+.budget-line + .budget-line { margin-top: calc(-1 * var(--space-2)); }
 .cash-panel .mini-metrics { padding-top: var(--space-2); }
 .cash-note { margin: 0; padding: 0 20px 18px; color: var(--muted); font-size: var(--text-sm); line-height: 1.5; }
 .bank-match { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin-top: var(--space-1); font-size: var(--text-sm); }
@@ -738,6 +741,8 @@ dialog .callout { margin-bottom: 0; }
 
 @media (max-width: 540px) {
   .cash-panel .mini-metrics, .cash-note { padding-inline: 13px; }
+  .insight:has(> .actions) { grid-template-columns: minmax(0, 1fr); }
+  .table-more { padding-inline: 13px; }
 }
 
 /* Bank sync: one row per bank account, with the FinCom account it fills in */

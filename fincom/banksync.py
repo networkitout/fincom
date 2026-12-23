@@ -219,6 +219,8 @@ class BankSync:
             db.execute('CREATE TABLE IF NOT EXISTS links (account TEXT PRIMARY KEY, target TEXT, flip INTEGER)')
             db.execute('CREATE TABLE IF NOT EXISTS transactions (account TEXT, id TEXT, posted TEXT, amount INTEGER, '
                        'description TEXT, PRIMARY KEY (account, id))')
+            # The expense each payee counts toward, or 'ignore'.
+            db.execute('CREATE TABLE IF NOT EXISTS sorting (payee TEXT PRIMARY KEY, target TEXT)')
             # Suggestions the person turned down.
             db.execute('CREATE TABLE IF NOT EXISTS dismissed (ref TEXT, item TEXT, saved TEXT, PRIMARY KEY (ref, item))')
         os.chmod(path, 0o600)
@@ -284,6 +286,7 @@ class BankSync:
             db.execute('DELETE FROM status')
             db.execute('DELETE FROM transactions')
             db.execute('DELETE FROM dismissed')
+            db.execute('DELETE FROM sorting')
 
     def fetch(self, zone, manual=False):
         with self.lock:
@@ -330,7 +333,8 @@ class BankSync:
         with closing(self.connect()) as db, db:
             db.executemany('INSERT OR REPLACE INTO transactions VALUES (?, ?, ?, ?, ?)', rows)
             db.execute('DELETE FROM transactions WHERE posted < ?', (oldest,))
-            db.execute('DELETE FROM dismissed WHERE saved < ?', (oldest,))
+            # A subscription stays dismissed, because its next charge would bring it straight back.
+            db.execute("DELETE FROM dismissed WHERE saved < ? AND item NOT LIKE 'notice:recurring:%'", (oldest,))
         self._save_status(problem=None, last_sync=self.clock(), accounts=accounts, messages=list(dict.fromkeys(messages)), sign_in=sign_in,
                           history=sorted(set(before.get('history', [])) & wanted | complete))
         return accounts
@@ -358,6 +362,16 @@ class BankSync:
     def dismiss(self, ref, item, today):
         with closing(self.connect()) as db, db:
             db.execute('INSERT OR REPLACE INTO dismissed VALUES (?, ?, ?)', (ref, item, today.isoformat()))
+
+    def sorting(self):
+        with closing(self.connect()) as db:
+            return dict(db.execute('SELECT payee, target FROM sorting'))
+
+    def sort_payee(self, payee, target):
+        with closing(self.connect()) as db, db:
+            db.execute('DELETE FROM sorting WHERE payee = ?', (payee,))
+            if target:
+                db.execute('INSERT INTO sorting VALUES (?, ?)', (payee, target))
 
     def _forget_unlinked(self, db):
         """Keep no transactions for an account once it stops feeding the spending account or a debt."""
