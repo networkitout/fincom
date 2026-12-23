@@ -183,7 +183,7 @@ class Handler(BaseHTTPRequestHandler):
                 response['bank'] = self.server.bank.overview()
             if query.get('cash') == ['1']:
                 seen, response['cash'] = compare_with_bank(self.server, state, today)
-                response['payments'] = {key: seen[key] for key in ('found', 'missing', 'occurrences')}
+                response['payments'] = {key: seen[key] for key in ('found', 'missing', 'occurrences', 'extras')}
                 response['notices'] = len(seen['notices'])
             if query.get('security') == ['1']:
                 response['security'] = self.server.auth.overview(self.session_token())
@@ -310,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/bank/dismiss':
                 ref, item = request.get('ref'), request.get('id')
                 seen = compare_with_bank(self.server, self.server.store.read(), self.today())[0]
-                shown = {**{key: row['ref'] for key, row in seen['found'].items()}, **{row['id']: row['ref'] for row in seen['notices']}}
+                shown = {**{key: row['ref'] for key, row in seen['found'].items()}, **{row['id']: row['ref'] for row in [*seen['notices'], *seen['extras']]}}
                 if not isinstance(item, str) or not ref or shown.get(item) != ref:
                     raise ValueError('That suggestion changed. Reload to see the latest.')
                 bank.dismiss(ref, item, self.today())
@@ -410,7 +410,7 @@ def compare_with_bank(server, state, today):
     bank = server.bank
     synced = bank.status().get('last_sync') if bank.connected() else None
     if not synced:
-        nothing = {'found': {}, 'missing': {}, 'occurrences': {}, 'payees': [], 'expenses': [], 'notices': [], 'since': None}
+        nothing = {'found': {}, 'missing': {}, 'occurrences': {}, 'extras': [], 'payees': [], 'expenses': [], 'notices': [], 'since': None}
         return nothing, cash_outlook(state, today)
     links = {account: link for account, link in bank.links().items() if link['target'] in targets(state)}
     transactions, sorting, dismissed = bank.transactions(), bank.sorting(), bank.dismissed()

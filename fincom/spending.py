@@ -18,6 +18,7 @@ CYCLE_DAYS = {'biweekly': 14, 'monthly': 365 / 12, 'quarterly': 365 / 4}
 MONTH = range(25, 37)       # days between monthly charges, with room for weekends
 CURRENT_DAYS = 40           # a charge older than this has stopped
 PAYDAY_DAYS = 45
+LEAST_DEPOSIT = 100_00      # smaller deposits, such as refunds and account checks, aren't worth asking about
 
 
 def payee(text):
@@ -167,35 +168,59 @@ def recurring_notices(state, rows, sorting, first, synced):
                    'day': date.fromisoformat(last['date']).day}
 
 
-def paycheck_notices(state, transactions, links, first, today, synced):
-    settings = state['settings']
-    if not settings['income'] or 'spending' not in first:
-        return
-    deposits = {}
+def arrivals(transactions, links):
+    """Money that reached the spending account."""
     for row in transactions:
         link = links.get(row['account'])
         amount = -row['amount'] if link and link['flip'] else row['amount']
         if link and link['target'] == 'spending' and amount > 0:
-            deposits.setdefault((row['date'], payee(row['text'])), []).append((amount, reference(row['account'], row['id'])))
+            yield {'date': row['date'], 'amount': amount, 'text': row['text'], 'ref': reference(row['account'], row['id'])}
+
+
+def paychecks(state, deposits, first, today):
+    """What arrived around each payday since the history began, latest first. The next payday is included, because pay can
+    come early."""
+    settings = state['settings']
+    if not settings['income'] or 'spending' not in first:
+        return []
     found = []
-    index = period_index(settings, today)
+    index = period_index(settings, today) + 1
     while (when := payday(settings, index)) >= date.fromisoformat(first['spending']) + timedelta(days=3):
         nominal = date.fromisoformat(settings['anchor']) + timedelta(days=index * settings['cadence'])
         expected = settings['overrides'].get(nominal.isoformat(), {}).get('income', settings['income'])
         if expected:
             # A paycheck can be split into several deposits from the same employer.
             near = {}
-            for (day, name), arrived in deposits.items():
-                if -3 <= days_apart(day, when.isoformat()) <= 2:
-                    near.setdefault(name, []).extend(arrived)
-            totals = [(sum(amount for amount, _ in arrived), min(ref for _, ref in arrived)) for arrived in near.values()]
-            found.append((index, when, expected, *min(totals, key=lambda total: abs(total[0] - expected), default=(0, None))))
+            for row in deposits:
+                if -3 <= days_apart(row['date'], when.isoformat()) <= 2:
+                    near.setdefault(payee(row['text']), []).append(row)
+            totals = [(sum(row['amount'] for row in arrived), {row['ref'] for row in arrived}) for arrived in near.values()]
+            amount, refs = min(totals, key=lambda total: abs(total[0] - expected), default=(0, set()))
+            found.append((index, when, expected, amount, refs))
         index -= 1
+    return found
+
+
+def extra_deposits(state, deposits, found, dismissed):
+    """Large deposits that aren't a paycheck and aren't counted yet."""
+    if not found:
+        return []
+    pay = set().union(*(refs for _, _, expected, amount, refs in found if amount * 2 >= expected))
+    counted = {row['bank'] for row in state.get('deposits', [])}
+    # Before the first payday with enough history, a paycheck can't be told apart from anything else.
+    return [{**row, 'id': f"deposit:{row['ref']}", 'period': period_index(state['settings'], date.fromisoformat(row['date']))}
+            for row in deposits if row['amount'] >= LEAST_DEPOSIT and row['date'] >= found[-1][1].isoformat()
+            and row['ref'] not in pay | counted and (row['ref'], f"deposit:{row['ref']}") not in dismissed]
+
+
+def paycheck_notices(found, today, synced):
     slack = lambda expected: max(500, expected / 100)
     # Until one arrives as expected, the pay may go to another account, or the income in Settings may be a guess.
     if not any(abs(expected - amount) <= slack(expected) for _, _, expected, amount, _ in found):
         return
-    for index, when, expected, amount, ref in found:
+    for index, when, expected, amount, refs in found:
+        if when > today:
+            continue
         if when < today - timedelta(days=PAYDAY_DAYS):
             break
         notice = {'kind': 'paycheck', 'date': when.isoformat(), 'expected': expected, 'period': index}
@@ -203,7 +228,7 @@ def paycheck_notices(state, transactions, links, first, today, synced):
             if (synced - when).days >= 3:
                 yield {**notice, 'amount': None, 'ref': sha256(f'missing {when}'.encode()).hexdigest()[:16]}
         elif expected - amount > slack(expected):
-            yield {**notice, 'amount': amount, 'ref': ref}
+            yield {**notice, 'amount': amount, 'ref': min(refs)}
 
 
 def analyze(state, transactions, links, today, synced, seen, sorting, dismissed=()):
@@ -219,7 +244,9 @@ def analyze(state, transactions, links, today, synced, seen, sorting, dismissed=
         if row['account'] in links:
             target = links[row['account']]['target']
             first[target] = min(first.get(target, row['date']), row['date'])
-    notices = [*paycheck_notices(state, transactions, links, first, today, synced),
+    deposits = list(arrivals(transactions, links))
+    paid = paychecks(state, deposits, first, today)
+    notices = [*paycheck_notices(paid, today, synced),
                *recurring_notices(state, rows, sorting, first, synced)]
     for notice in notices:
         notice['id'] = f"notice:{notice['kind']}:{notice['ref']}"
@@ -233,5 +260,6 @@ def analyze(state, transactions, links, today, synced, seen, sorting, dismissed=
         'payees': by_payee(own, sorting, synced),
         'expenses': averages(state, bought, sorting, first['spending'], synced) if 'spending' in first else [],
         'notices': sorted(notices, key=lambda notice: (order[notice['kind']], -(notice['amount'] or 0))),
+        'extras': extra_deposits(state, deposits, paid, dismissed),
         'since': first.get('spending'),
     }

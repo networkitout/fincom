@@ -512,6 +512,31 @@ class BankServerTest(ServerTest):
         self.server.bank.disconnect()
         self.assertEqual(self.server.bank.sorting(), {})
 
+    def test_an_extra_deposit_is_offered_counted_and_dismissed(self):
+        today = datetime.now(ZONE).date()
+        state = self.server.store.read()
+        state['settings'].update(anchor=(today - timedelta(days=5)).isoformat(), income=200000)
+        self.server.store.write(state['revision'], state)
+        rows = [('t1', 40, '-5.00', 'CORNER CAFE'), ('t2', 5, '2000.00', 'ACME PAYROLL'), ('t3', 1, '6400.25', 'BANK TRANSFER')]
+        self.bridge.accounts = (200, account_set({'id': 'check', 'name': 'Checking', 'balance': '2400.00', 'balance-date': stamp(today), 'transactions': [
+            {'id': key, 'posted': stamp(today - timedelta(days=ago)), 'amount': amount, 'description': text} for key, ago, amount, text in rows]}))
+        self.server.bank.clock = lambda: float(stamp(today, 9))
+        self.post('/api/bank/connect', {'token': TOKEN})
+        self.post('/api/bank/links', {'links': {'check': {'target': 'spending', 'flip': False}}})
+        self.server.bank.fetch(ZONE)
+        view = self.request('GET', '/api/view?cash=1&period=0')[1]
+        extra, = view['payments']['extras']
+        self.assertEqual((extra['amount'], extra['period']), (640025, 0))
+        count = {'operation': 'count', 'amount': extra['amount'], 'date': extra['date'], 'bank': extra['ref']}
+        self.assertEqual(self.mutate('deposit', count, view['state']['revision'])[0], 200)
+        after = self.request('GET', '/api/view?cash=1&period=0')[1]
+        self.assertEqual((after['payments']['extras'], after['dashboard']['selected']['income']), ([], 840025))
+        self.assertNotIn('BANK TRANSFER', json.dumps(after['state']))
+        self.assertEqual(self.mutate('revert', {'to': view['state']['revision']}, after['state']['revision'])[0], 200)
+        self.assertEqual(self.post('/api/bank/dismiss', {'id': extra['id'], 'ref': 'x'})[0], 400)
+        self.assertEqual(self.post('/api/bank/dismiss', {'id': extra['id'], 'ref': extra['ref']})[0], 200)
+        self.assertEqual(self.request('GET', '/api/view?cash=1&period=0')[1]['payments']['extras'], [])
+
     def test_a_bill_payment_is_offered_confirmed_and_dismissed(self):
         today = datetime.now(ZONE).date()
         self.server.bank.clock = lambda: float(stamp(today, 9))

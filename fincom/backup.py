@@ -173,6 +173,9 @@ def check_workspace(state):
         for promo in debt['promos']:
             amount(promo.get('original'))
             flag(promo.get('alert_dismissed', False))
+    state.setdefault('deposits', [])
+    records(state['deposits'], {'id': name, 'date': required_day, 'bank': name,
+                                'amount': lambda value: integer(value, 'deposit', minimum=1, optional=False)})
     state.setdefault('cash_accounts', [])
     records(state['cash_accounts'], {'id': name, 'name': name, 'active': flag, 'history': history})
     records(state['items'], {
@@ -200,6 +203,7 @@ def check_workspace(state):
             flag(payment.get('settles', False))
             flag(payment.get('keep_budget', False))
             text(payment.get('bank', ''))
+            flag(payment.get('cleared', False))
         optional_day(row.get('source_payday'))
         if 'cycle' in row:
             cycle = row['cycle']

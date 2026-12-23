@@ -143,26 +143,55 @@ function bankNote(row) {
 
 // Payments found for bills in other pay periods, which this list doesn't show.
 function bankElsewhere() {
-  const {found = {}, missing = {}, occurrences = {}} = view.payments ?? {};
+  const {found = {}, missing = {}, occurrences = {}, extras = []} = view.payments ?? {};
   const {active_index: active} = view.dashboard;
   const periods = new Map();
-  for (const [rows, kind] of [[found, 'found'], [missing, 'missing'], [occurrences, 'bought']]) {
+  for (const [rows, kind] of [[found, 'found'], [missing, 'missing'], [occurrences, 'bought'], [extras, 'extra']]) {
     for (const {period} of Object.values(rows)) {
-      // Spending from an earlier pay period is offered on its row, but it isn't worth a reminder.
-      if (period === selectedPeriod().index || (kind === 'bought' && period !== active)) continue;
-      if (!periods.has(period)) periods.set(period, {found: 0, missing: 0, bought: 0});
+      // Spending and deposits from an earlier pay period are offered there, but they aren't worth a reminder.
+      if (period === selectedPeriod().index || (['bought', 'extra'].includes(kind) && period !== active)) continue;
+      if (!periods.has(period)) periods.set(period, {found: 0, missing: 0, bought: 0, extra: 0});
       periods.get(period)[kind] += 1;
     }
   }
   return [...periods].sort(([first], [second]) => second - first).map(([period, counts]) => {
     const parts = [counts.found && `${counts.found} bank ${counts.found === 1 ? 'payment' : 'payments'} to confirm`,
       counts.missing && `${counts.missing} autopay ${counts.missing === 1 ? 'draft' : 'drafts'} not seen at your bank`,
-      counts.bought && `${counts.bought} ${counts.bought === 1 ? 'expense' : 'expenses'} with spending to log`].filter(Boolean);
+      counts.bought && `${counts.bought} ${counts.bought === 1 ? 'expense' : 'expenses'} with spending to log`,
+      counts.extra && `${counts.extra} extra ${counts.extra === 1 ? 'deposit' : 'deposits'} to count`].filter(Boolean);
     const ago = selectedPeriod().index - period;
     const when = period === active ? 'the current pay period' : Math.abs(ago) === 1 ? `the ${ago > 0 ? 'previous' : 'next'} pay period` : `${Math.abs(ago)} pay periods ${ago > 0 ? 'ago' : 'ahead'}`;
     return `<div class="budget-line"><span>${parts.join(' · ')} in ${when}</span>
       ${button('Show', 'period', {id: period, style: 'link small', title: `Show ${parts.join(' and ')} in ${when}`})}</div>`;
   }).join('');
+}
+
+// Deposits beyond the paycheck, on the payment window: the ones already counted, and the ones the bank shows.
+function depositNotes(period) {
+  const action = (operation, id, label, spoken, style = 'link') => `<button type="button" class="button small ${style}" data-command="deposit"
+    data-operation="${operation}" data-id="${h(id)}" data-key="${h(`${operation}:${id}`)}" aria-label="${h(spoken)}"${quickPending.has(id) ? ' disabled' : ''}>${label}</button>`;
+  const counted = period.deposits.map(({id, date, amount}) => `<div class="hero-note">
+    <p>Includes <strong class="money">${money(amount)}</strong> that arrived ${dateLabel(date)}</p>
+    ${action('remove', id, 'Don’t count it', `Don’t count the ${money(amount)} deposit`)}</div>`);
+  const offered = (view.payments?.extras ?? []).filter(row => row.period === period.index).map(({id, date, amount, text}) => `<div class="hero-note">
+    <p>Bank shows <strong class="money">${money(amount)}</strong> on ${dateLabel(date)}, beyond your paycheck <small>${h(text)}</small></p>
+    ${action('count', id, 'Count it', `Count the ${money(amount)} deposit in this pay period`, '')}
+    ${action('dismiss', id, 'Leave out', `Leave out the ${money(amount)} deposit`)}</div>`);
+  return [...counted, ...offered].join('');
+}
+
+// Payments that count against the balance until the bank shows them. One that's late opens the list by itself.
+let unclearedOpen = null;     // Whether the person opened or closed the list.
+
+function unclearedList(uncleared) {
+  if (!uncleared.length) return '';
+  return `<details class="uncleared"${unclearedOpen ?? uncleared.some(row => row.late) ? ' open' : ''}><summary>What hasn’t cleared (${uncleared.length})</summary>
+    ${uncleared.map(({id, payment_id: payment, name, amount, date, late}) => `<div class="uncleared-row">
+      <span>${h(name)} <small${late ? ' class="late"' : ''}>${payment ? 'Paid' : 'Autopay'} ${dateLabel(date)}${late ? ' · not at your bank after 10 days' : ''}</small></span>
+      <strong class="money">${money(amount)}</strong>
+      ${payment ? `<button type="button" class="button link small" data-command="payment-cleared" data-id="${h(id)}" data-payment-id="${h(payment)}"
+        data-key="${h(`cleared:${payment}`)}" aria-label="${h(`${name}, ${money(amount)}, cleared`)}"${quickPending.has(id) ? ' disabled' : ''}>It cleared</button>` : ''}
+    </div>`).join('')}</details>`;
 }
 
 // The spending account from today to the next paycheck. It's about now, so other pay periods don't show it.
@@ -197,6 +226,9 @@ function cashPanel() {
       ${figure('Left at payday', money(cash.left))}
     </div>
     ${notes.length ? `<p class="cash-note">${h(notes.join(' '))}</p>` : ''}
+    ${cash.carried.map(row => `<div class="budget-line"><span>${h(row.name)}, ${money(row.amount)} planned for ${dateLabel(row.date)}, is still unpaid</span>
+      ${row.period === selectedPeriod().index ? '' : button('Show', 'period', {id: row.period, style: 'link small', title: `Show ${row.name}`})}</div>`).join('')}
+    ${unclearedList(cash.uncleared)}
   </section>`;
 }
 
@@ -275,6 +307,28 @@ function savePlan(row, field, entry, control) {
   `${row.name} ${editors.item.fields[field].label} saved.${moved ? ' It’s now in another pay period.' : ''}`);
 }
 
+async function answerDeposit(id, operation, control) {
+  if (operation === 'remove') {
+    const {amount} = selectedPeriod().deposits.find(row => row.id === id);
+    queueRowAction(control, 'deposit', {id, operation}, `${money(amount)} is no longer counted.`);
+    return;
+  }
+  const {ref, amount, date} = view.payments.extras.find(row => row.id === id);
+  if (operation === 'count') {
+    queueRowAction(control, 'deposit', {id, operation, amount, date, bank: ref}, `${money(amount)} from ${dateLabel(date)} counted in this pay period.`);
+    return;
+  }
+  control.disabled = true;
+  try {
+    await postBank('/api/bank/dismiss', {id, ref});
+    await load();
+    notify(`${money(amount)} left out of this pay period.`);
+  } catch (failure) {
+    control.disabled = false;
+    notify(failure.message);
+  }
+}
+
 async function answerBank(row, operation, control) {
   const found = bankFound(row);
   const stamped = () => justSaved.add(`pay:${row.id}`);
@@ -305,8 +359,17 @@ async function answerBank(row, operation, control) {
   }
 }
 
+document.addEventListener('toggle', event => {
+  if (event.target.matches?.('.uncleared') && event.target.isConnected) unclearedOpen = event.target.open;
+}, true);
 document.addEventListener('click', event => {
   const control = event.target.closest('[data-command]');
+  if (control?.dataset.command === 'deposit') answerDeposit(control.dataset.id, control.dataset.operation, control);
+  if (control?.dataset.command === 'payment-cleared') {
+    const {id, paymentId} = control.dataset;
+    const {name, amount} = view.cash.uncleared.find(row => row.payment_id === paymentId);
+    queueRowAction(control, 'payment-cleared', {id, payment_id: paymentId}, `${name}: ${money(amount)} marked cleared.`);
+  }
   if (!control || !['bank-payment', 'skip-bill', 'budget-offer', 'close-expense'].includes(control.dataset.command)) return;
   const {command, id, operation} = control.dataset;
   const row = getItem(id);

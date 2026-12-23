@@ -43,7 +43,7 @@ Put settings in a file named `.env`. [.env.example](.env.example) lists them all
 ## Plan by payday
 
 - **Overview** opens on the next payday, or today when it is payday. Use the arrows or choose a bar in **Paycheck outlook** to review another period. December 11 through December 24 belongs to the December 11 deposit. December 25 begins the following period. **Edit payday** lets you enter an early or late deposit for an individual check.
-- **Cash until payday** on Overview takes your spending account balance, subtracts the bills and budgets still unpaid before your next paycheck, and shows what's left. It warns you when that's below zero or below the cash floor in **Settings**. It works with a balance you enter yourself, up to 7 days old. With bank sync, a payment you made counts against the balance until the bank shows it, for up to 10 days, and so does an autopay draft. On payday, the deposit is added until it arrives, for up to 2 days. Unpaid bills from earlier pay periods are mentioned but not subtracted.
+- **Cash until payday** on Overview takes your spending account balance, subtracts the bills and budgets still unpaid before your next paycheck, and shows what's left. It warns you when that's below zero or below the cash floor in **Settings**. It works with a balance you enter yourself, up to 7 days old. With bank sync, a payment you logged counts against the balance until the bank shows it, and an autopay draft does for up to 10 days. On payday, the deposit is added until it arrives, for up to 2 days. Unpaid bills from earlier pay periods are mentioned but not subtracted, except one-time items.
 - **Bill directory** holds recurring due days, preferred payment days, statement minimums, and typical amounts. An undetermined contractual date can use a planned day. A due day of 29, 30, or 31 falls on the last day in shorter months.
   Click a due day, payment day, minimum, budget, autopay, or funding value to change it in place. Changes apply from the current pay period forward. An amber **Add** marks a detail FinCom needs before it can plan the bill. **Details** has notes, archiving, and how often an expense repeats.
 - **Recurring expenses** in the bill directory budget a monthly amount on a chosen day or repeat every two weeks or three calendar months from a first planned date. Quarterly expenses use the last day of shorter months when needed. FinCom assigns each occurrence to the paycheck window containing that date. Log actual spending from Overview, or close an occurrence to release its unused budget. Each occurrence starts with its own budget.
@@ -95,6 +95,16 @@ A match comes from the linked debt that received the payment, the payee's name, 
 An **Autopay** bill that your bank hasn't shown 5 days after its date says **No matching draft at your bank yet**. Choose **It was paid** if it came from another account, or **It didn’t draft** to put it back on your list to pay.
 
 FinCom keeps 90 days of posted transactions, only for the spending account and debts you link, in the same private file as the connection. They aren't in backups, exports, the version history, or the Claude connector. A confirmed payment saves only its amount, its date, and a code that marks the transaction as used. Unlinking an account deletes its transactions. How far back they go depends on the bank.
+
+### Count deposits beyond your paycheck
+
+The payment window on **Overview** starts from your paycheck. When your bank shows another deposit of $100 or more in that pay period, such as a transfer from savings, it appears there with **Count it** and **Leave out**. Counting it adds it to that pay period's deposits, and **Don’t count it** takes it back out. FinCom saves only its amount, its date, and a code that marks the transaction as used. Use this rather than **Edit payday** for one-off money, because **Edit payday** changes how large a paycheck FinCom expects.
+
+### Checks and payments that haven't cleared
+
+**Cash until payday** keeps subtracting a payment you logged until your bank shows it, however long that takes. **What hasn’t cleared** lists them, and opens by itself when one is more than 10 days old. Click **It cleared** if the money left some other way, such as from another account. FinCom recognizes a check for the exact amount for up to 90 days after its date.
+
+An unpaid one-time item, such as a check you've written but not marked paid, also keeps counting after its pay period ends, until you mark it paid or remove its plan. Payments from before your bank's history starts aren't waited for, and neither is everyday spending.
 
 ### See where your money goes
 

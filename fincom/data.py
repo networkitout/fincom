@@ -36,7 +36,7 @@ def empty(today):
             'account': 'Spending account', 'overrides': {},
         },
         'bills': [], 'debts': [], 'cash_accounts': [], 'items': [], 'actions': [], 'import': None,
-        'future_income': empty_future_income(),
+        'future_income': empty_future_income(), 'deposits': [],
     }
 
 
@@ -54,6 +54,7 @@ def backup_document(workspace, saved_on):
 def migrate(state):
     state.setdefault('cash_accounts', [])
     state.setdefault('future_income', empty_future_income())
+    state.setdefault('deposits', [])
     return state
 
 
@@ -581,6 +582,21 @@ def bank_reference(state, value):
     return value
 
 
+def change_deposit(state, payload, today):
+    """Count money beyond the paycheck, such as a transfer from savings, in the pay period it arrived in."""
+    if choice(payload.get('operation'), ('count', 'remove'), 'deposit action') == 'remove':
+        state['deposits'].remove(find(state['deposits'], payload.get('id')))
+        return
+    arrived = day(payload.get('date'), 'deposit date', optional=False)
+    if arrived > today.isoformat():
+        raise ValueError('Choose a deposit that has already arrived.')
+    ref = bank_reference(state, payload.get('bank'))
+    if any(row['bank'] == ref for row in state['deposits']):
+        raise ValueError('That deposit is already counted.')
+    state['deposits'].append({'id': uid('p'), 'date': arrived, 'bank': ref,
+                              'amount': integer(payload.get('amount'), 'deposit amount', minimum=1, optional=False)})
+
+
 def log_payment(state, payload, today, quick=False, settles=False):
     item = get_item(state, payload.get('id'))
     if item.get('plan_removed'):
@@ -785,6 +801,10 @@ def mutate(state, action, payload, today):
         case 'payment': log_payment(state, payload, today)
         case 'quick-item': quick_item(state, payload, today)
         case 'budget-offer': answer_budget_offer(state, payload, today)
+        case 'deposit': change_deposit(state, payload, today)
+        case 'payment-cleared':
+            # For money that left some other way, so Cash until payday stops waiting for it.
+            find(get_item(state, payload.get('id'))['payments'], payload.get('payment_id'))['cleared'] = True
         case 'undo-payment':
             item = get_item(state, payload.get('id'))
             event = find(item['payments'], payload.get('payment_id'))

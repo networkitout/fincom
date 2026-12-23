@@ -3,7 +3,8 @@ from unittest import TestCase
 
 from fincom.bankmatch import review
 from fincom.data import mutate
-from fincom.planning import cash_outlook
+from fincom.backup import check_workspace
+from fincom.planning import cash_outlook, dashboard, strategy_export
 from fincom.spending import IGNORE, analyze, label, payee
 from test_bankmatch import TODAY, Bank
 
@@ -241,6 +242,31 @@ class NoticeTest(TestCase):
         self.assertEqual(self.bank.notices(), [])
         self.bank.rows = [self.bank.row('check', '2026-10-01', -500, 'CORNER CAFE')]
         self.assertEqual(self.bank.notices(), [])
+
+    def test_a_large_deposit_beyond_the_paycheck_can_be_counted_once(self):
+        self.bank.rows += [self.bank.row('check', '2026-12-15', 640025, 'BANK TRANSFER'), self.bank.row('check', '2026-12-17', 4600, 'REFUND')]
+        extra, = self.bank.analyze()['extras']
+        self.assertEqual((extra['amount'], extra['date'], extra['period']), (640025, '2026-12-15', 0))
+        self.assertEqual(self.bank.analyze(dismissed={(extra['ref'], extra['id'])})['extras'], [])
+        count = {'operation': 'count', 'amount': extra['amount'], 'date': extra['date'], 'bank': extra['ref']}
+        window = lambda: dashboard(self.bank.state, TODAY, 0)['selected']
+        before = window()['headroom']
+        mutate(self.bank.state, 'deposit', count, TODAY)
+        self.assertEqual((window()['headroom'] - before, window()['paycheck'], window()['income']), (640025, 200000, 840025))
+        self.assertEqual(dashboard(self.bank.state, TODAY, 1)['selected']['deposits'], [])
+        self.assertEqual((self.bank.analyze()['extras'], self.bank.notices()), ([], []), 'The paycheck check ignores it.')
+        self.assertNotIn(extra['ref'], str(strategy_export(self.bank.state, TODAY)))
+        check_workspace(self.bank.state)
+        for bad in (count, {**count, 'bank': 'x'}, {**count, 'bank': 'a' * 16, 'date': '2026-12-23'}, {**count, 'bank': 'a' * 16, 'amount': 0}):
+            with self.assertRaises(ValueError):
+                mutate(self.bank.state, 'deposit', bad, TODAY)
+        mutate(self.bank.state, 'deposit', {'operation': 'remove', 'id': self.bank.state['deposits'][0]['id']}, TODAY)
+        self.assertEqual(window()['headroom'], before)
+
+    def test_early_and_split_paychecks_are_not_extra(self):
+        self.bank.rows[-1]['amount'] = 150000
+        self.bank.rows += [self.bank.row('check', '2026-12-11', 50000, 'ACME PAYROLL 2'), self.bank.row('check', '2026-12-22', 200000, 'ACME PAYROLL')]
+        self.assertEqual(self.bank.analyze()['extras'], [])
 
     def test_an_edited_payday_sets_what_to_expect(self):
         self.bank.rows[-1]['amount'] = 150000

@@ -270,14 +270,16 @@ def period(state, index, rows, today):
     end = payday(settings, index + 1)
     nominal = date.fromisoformat(settings['anchor']) + timedelta(days=index * settings['cadence'])
     override = settings['overrides'].get(nominal.isoformat(), {})
-    income = override.get('income', settings['income'])
+    paycheck = override.get('income', settings['income'])
+    deposits = [row for row in state.get('deposits', []) if start.isoformat() <= row['date'] < end.isoformat()]
+    income = None if paycheck is None else paycheck + sum(row['amount'] for row in deposits)
     items = [decorate(row, today) for row in rows if start.isoformat() <= row['scheduled_on'] < end.isoformat()]
     own = [row for row in items if row['scope'] == 'paycheck']
     expenses = [row for row in own if row.get('expense')]
     accounted = sum(row['paid'] + row['assumed'] + row['remaining'] for row in own)
     return {
         'index': index, 'nominal': nominal.isoformat(), 'start': start.isoformat(),
-        'end': end.isoformat(), 'income': income, 'outflow': accounted,
+        'end': end.isoformat(), 'income': income, 'paycheck': paycheck, 'deposits': deposits, 'outflow': accounted,
         'remaining': sum(row['remaining'] for row in own),
         'paid': sum(row['paid'] for row in own),
         'assumed': sum(row['assumed'] for row in own),
@@ -351,7 +353,9 @@ def dashboard(state, today, index=None):
 
 
 CASH_FRESH_DAYS = 7
-CLEARING_DAYS = 10
+CLEARING_DAYS = 10      # how long a payment usually takes to leave the account
+HISTORY_MARGIN = 7      # a payment logged this soon after the bank's history starts may have left before it
+CARRY_DAYS = 365        # how long an unpaid one-time item keeps counting
 
 
 def cash_outlook(state, today, bank=None):
@@ -372,6 +376,9 @@ def cash_outlook(state, today, bank=None):
     bought = bank.get('occurrences', {}) if bank else {}
     rows = [decorate(row, today) for row in schedule(state, start - timedelta(days=45), end)]
     rows = [row for row in rows if row['scope'] == 'paycheck']
+    # A one-time item, such as a check that was written, has no next bill to replace it. It counts until it's paid or removed.
+    carried = [decorate(row, today) for row in schedule({**state, 'bills': [], 'consolidations': []}, start - timedelta(days=CARRY_DAYS), start)
+               if row['bill_id'] is None and row['scope'] == 'paycheck']
 
     def left_to_pay(row):
         if row.get('expense'):
@@ -381,17 +388,27 @@ def cash_outlook(state, today, bank=None):
         return 0 if seen and seen >= (row['remaining_min'] or 0) else max(0, row['remaining'] - seen)
 
     current = [row for row in rows if row['scheduled_on'] >= start.isoformat()]
-    earlier = [row for row in rows if row['scheduled_on'] < start.isoformat() and row['remaining_min'] and left_to_pay(row)]
-    unpaid = [amount for amount in map(left_to_pay, current) if amount]
+    earlier = [row for row in rows if row['scheduled_on'] < start.isoformat() and row['bill_id'] and row['remaining_min'] and left_to_pay(row)]
+    carried = [row for row in carried if left_to_pay(row)]
+    unpaid = [amount for amount in map(left_to_pay, current + carried) if amount]
     recent = (today - timedelta(days=CLEARING_DAYS)).isoformat()
 
-    def in_flight(when, seen, expense=False):
-        # Everyday spending is often logged as one total, which the bank never shows as one transaction.
-        return when > as_of if expense or not bank else when >= recent and not seen
+    # A payment someone logged counts until the bank shows it, however long that takes, as with a check that hasn't been
+    # cashed. An assumed autopay draft gets a few days, and then its row asks what happened.
+    since = min(recent, (date.fromisoformat(bank['since']) + timedelta(days=HISTORY_MARGIN)).isoformat()) if bank else as_of
 
-    clearing = [payment['amount'] for item in state['items'] if item['scope'] == 'paycheck' for payment in item['payments']
-                if in_flight(payment['date'], bank and payment['id'] in bank['cleared'], item.get('expense'))]
-    clearing += [row['assumed'] for row in rows if row['assumed'] and in_flight(row['due_on'] or row['planned_on'], row['id'] in found)]
+    def in_flight(when, seen, expense=False, oldest=since):
+        # Everyday spending is often logged as one total, which the bank never shows as one transaction.
+        return when > as_of if expense or not bank else when >= oldest and not seen
+
+    waiting_for = [
+        {'id': item['id'], 'payment_id': payment['id'], 'name': item['name'], 'amount': payment['amount'], 'date': payment['date']}
+        for item in state['items'] if item['scope'] == 'paycheck' for payment in item['payments']
+        if in_flight(payment['date'], bank and payment['id'] in bank['cleared'], item.get('expense'))]
+    waiting_for += [
+        {'id': row['id'], 'payment_id': None, 'name': row['name'], 'amount': row['assumed'], 'date': row['due_on'] or row['planned_on']}
+        for row in rows if row['assumed'] and in_flight(row['due_on'] or row['planned_on'], row['id'] in found, oldest=recent)]
+    clearing = [row['amount'] for row in waiting_for]
     income = settings['overrides'].get((date.fromisoformat(settings['anchor']) + timedelta(
         days=index * settings['cadence'])).isoformat(), {}).get('income', settings['income']) or 0
     if bank:
@@ -407,6 +424,9 @@ def cash_outlook(state, today, bank=None):
         'index': index, 'start': start.isoformat(), 'until': end.isoformat(), 'balance': settings['cash'], 'as_of': as_of,
         'stale': stale, 'deposit': deposit, 'unpaid': sum(unpaid), 'unpaid_count': len(unpaid),
         'clearing': sum(clearing), 'clearing_count': len(clearing), 'left': left, 'floor': settings['floor'],
+        'uncleared': sorted(({**row, 'late': row['date'] < recent} for row in waiting_for), key=lambda row: row['date']) if bank else [],
+        'carried': [{'id': row['id'], 'name': row['name'], 'amount': left_to_pay(row), 'date': row['scheduled_on'],
+                     'period': period_index(settings, date.fromisoformat(row['scheduled_on']))} for row in carried],
         'unknown': sum(row['status'] == 'Amount needed' for row in current),
         'unconfirmed': sum(row['id'] in found for row in current),
         'earlier': sum(map(left_to_pay, earlier)), 'earlier_count': len(earlier),
@@ -702,7 +722,8 @@ def strategy_export(state, today, aliases=True):
     periods = []
     for n in range(active, active + 9):
         entry = period(state, n, rows, today)
-        periods.append({**summary(entry), 'items': [
+        deposits = [{'date': row['date'], 'amount': row['amount']} for row in entry['deposits']]
+        periods.append({**summary(entry), 'deposits': deposits, 'items': [
             {'label': (bill_alias.get(row['bill_id'], 'One-time item') if aliases else row['name']),
              'due_on': row['due_on'], 'planned_on': row['planned_on'], 'scope': row['scope'],
              'minimum': None if row.get('plan_removed') else row['minimum'],

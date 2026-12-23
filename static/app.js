@@ -226,11 +226,12 @@ function overview() {
           </div>
         </div>
         <div class="hero-metrics">
-          <div><small>${h(account)} deposit</small><strong class="money">${money(period.income)}</strong></div>
+          <div><small>${h(account)} ${period.deposits.length ? 'deposits' : 'deposit'}</small><strong class="money">${money(period.income)}</strong></div>
           <div><small>Bills &amp; commitments</small><strong class="money">${money(period.outflow)}</strong></div>
           <div class="headroom"><small>After listed items</small><strong class="money ${period.headroom == null ? '' :
             period.headroom >= 0 ? 'favorable' : 'unfavorable'}">${money(period.headroom)}</strong></div>
         </div>
+        ${depositNotes(period)}
         ${committedPercent == null ? '' : `<div class="deposit-meter ${period.headroom < 0 ? 'over-deposit' : ''}">
           <progress max="${period.income}" value="${Math.min(period.outflow, period.income)}" aria-hidden="true"></progress>
           <span>${period.headroom < 0 ? `${money(-period.headroom)} over deposit` : `${committedPercent}% of deposit committed`}</span>
@@ -1401,6 +1402,8 @@ const messages = {
   revert: 'Workspace reverted.',
   'quick-item': 'Payment row updated.',
   'budget-offer': 'Budget choice saved.',
+  deposit: 'Extra deposits updated.',
+  'payment-cleared': 'Payment marked cleared.',
   'promo-alert': 'Promo alert changed.',
   'quick-edit': 'Details updated.',
   consolidate: 'Consolidation recorded. Card payments are under Other funding.',

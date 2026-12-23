@@ -53,6 +53,59 @@ class Bank:
         return cash_outlook(self.state, today, self.review(today) if bank else None)
 
 
+class ClearingTest(TestCase):
+    """Money that has been spent but is still in the account keeps counting."""
+
+    def setUp(self):
+        self.bank = Bank()
+
+    def once(self, amount=650000, day='2026-12-11'):
+        mutate(self.bank.state, 'item', dict(name='Roof repair', planned=amount, scope='paycheck', planned_on=day, due_on=None, minimum=None), TODAY)
+        return self.bank.state['items'][-1]['id']
+
+    def cash(self, today):
+        self.bank.state['settings']['cash_as_of'] = today.isoformat()
+        return self.bank.cash(today)
+
+    def test_a_check_marked_paid_counts_until_it_clears(self):
+        item = self.once(50000)
+        mutate(self.bank.state, 'quick-item', {'id': item, 'operation': 'paid', 'amount': 50000, 'date': '2026-12-12'}, TODAY)
+        for today, late in ((TODAY, False), (date(2027, 1, 30), True)):
+            cash = self.cash(today)
+            self.assertEqual((cash['clearing'], [(row['name'], row['late']) for row in cash['uncleared']]), (50000, [('Roof repair', late)]))
+        self.bank.spent('2027-01-28', 50000, 'CHECK 1042')
+        self.assertEqual(self.cash(date(2027, 1, 30))['clearing'], 0)
+
+    def test_saying_it_cleared_stops_the_wait(self):
+        item = self.once(50000)
+        mutate(self.bank.state, 'quick-item', {'id': item, 'operation': 'paid', 'amount': 50000, 'date': '2026-12-12'}, TODAY)
+        payment = self.bank.state['items'][-1]['payments'][0]['id']
+        mutate(self.bank.state, 'payment-cleared', {'id': item, 'payment_id': payment}, TODAY)
+        self.assertEqual((self.cash(TODAY)['clearing'], self.cash(TODAY)['uncleared']), (0, []))
+        check_workspace(self.bank.state)
+
+    def test_an_unpaid_one_time_item_counts_after_its_pay_period(self):
+        item = self.once(50000)
+        after = date(2027, 1, 20)
+        cash = self.cash(after)
+        self.assertEqual((cash['unpaid'], [row['id'] for row in cash['carried']], cash['earlier_count']), (50000, [item], 0))
+        self.bank.spent('2027-01-18', 50000, 'CHECK # 1042')
+        self.assertIn(item, self.bank.review(after)['found'])
+        self.assertEqual(self.cash(after)['unpaid'], 0)
+        mutate(self.bank.state, 'remove-plan', {'id': item}, TODAY)
+        self.assertEqual(self.cash(after)['carried'], [])
+
+    def test_a_late_equal_amount_that_is_not_a_check_is_left_alone(self):
+        item = self.once(50000)
+        self.bank.spent('2027-01-18', 50000, 'CORNER STORE')
+        self.assertNotIn(item, self.bank.review(date(2027, 1, 20))['found'])
+
+    def test_payments_from_before_the_bank_history_are_not_waited_for(self):
+        item = self.once(50000)
+        mutate(self.bank.state, 'quick-item', {'id': item, 'operation': 'paid', 'amount': 50000, 'date': '2026-10-05'}, TODAY)
+        self.assertEqual(self.cash(TODAY)['clearing'], 0)
+
+
 class FindTest(TestCase):
     def setUp(self):
         self.bank = Bank()

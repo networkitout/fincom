@@ -15,12 +15,14 @@ EARLY, LATE = 14, 15    # days before its payment date and after its due date th
 AMOUNT_ONLY = 7     # days either side when nothing but the amount matches
 PAIR_DAYS = 5       # days between money leaving the spending account and reaching a card
 DRAFT_GRACE = 5     # days to wait before saying an autopay draft hasn't shown up
+CHECK_DAYS = 90     # a check, or a payment that happens once, can take this long to clear
 SAME_TEXT = .6      # how much of a confirmed payment's description must come back to be the same payee
 
 # Words that say how money moved rather than who was paid.
 NOISE = set('''ACCOUNT ACH AND AUTO AUTOPAY BANK BILL BILLPAY CARD CHECK CHECKING COM CRD CREDIT DEBIT DES DIRECT ELEC EPAY FOR FROM
     GAS INC INDN INST LLC LOAN MASTERCARD MOBILE MONTHLY ONLINE PAY PAYMENT PAYMENTS PMT PMTS POS PPD PURCHASE RECURRING SERVICE
     SERVICES THANK THE TRANSFER VISA WEB WITHDRAWAL WWW YOU YOUR'''.split())
+CHECK = re.compile(r'\bCHECK\b *(#|NO\.?|NUMBER)? *\d')
 PAID_WORDS = re.compile(r'\b(PAYMENTS?|PYMT|PMTS?|AUTOPAY|THANK YOU|EPAY|BILL ?PAY)\b')
 
 
@@ -119,6 +121,10 @@ def recorded_payments(state):
                    'amount': payment['paid'], 'loan': True, 'expense': False}
 
 
+def is_check(event):
+    return bool(CHECK.search(event['text'].upper()))
+
+
 def settle_recorded(state, matcher):
     """Set aside transactions for payments already in FinCom. Returns what's left, the payments that left the
     spending account, and the references of transactions that paid a bill."""
@@ -141,15 +147,17 @@ def settle_recorded(state, matcher):
             waiting.append(payment)
 
     def fits(payment, event, same_amount, same_payee):
-        apart = abs(days_apart(event['date'], payment['date']))
+        after = days_apart(event['date'], payment['date'])
+        apart = abs(after)
         if same_amount and event['amount'] != payment['amount']:
             return False
         if payment.get('loan'):
             return same_amount and bool(event['debt']) and apart <= 12
         strength = matcher.strength(event, payment['bill'], payment['name'])
+        slow = same_amount and 0 <= after <= CHECK_DAYS
         if same_payee:
-            return strength > 0 and apart <= (12 if same_amount else 7)
-        return strength == 0 and apart <= 7 and not matcher.named(event)
+            return strength > 0 and (apart <= (12 if same_amount else 7) or slow and not payment['bill'])
+        return strength == 0 and (apart <= 7 or slow and is_check(event)) and not matcher.named(event)
 
     # The surest pairs go first, so a looser one can't take their transaction.
     for same_amount, same_payee in ((True, True), (True, False), (False, True)):
@@ -158,6 +166,7 @@ def settle_recorded(state, matcher):
             if near:
                 take(payment, min(near, key=lambda event: abs(days_apart(event['date'], payment['date']))))
                 waiting.remove(payment)
+    cleared |= {payment['key'] for payment in recorded_payments(state) if payment.get('cleared')}
     return free, cleared, planned
 
 
@@ -169,14 +178,16 @@ def outside(row, when):
 
 def score(matcher, event, row):
     away = outside(row, event['date'])
-    if not -EARLY <= away <= LATE:
-        return None
     strength = matcher.strength(event, row['bill_id'], row['name'])
     exact = event['amount'] in bill_amounts(row)
+    # A one-time item has no later occurrence that the payment could be for.
+    slow = exact and not row['bill_id'] and 0 <= away <= CHECK_DAYS
+    if not -EARLY <= away <= LATE and not (slow and (strength > 0 or is_check(event))):
+        return None
     target = max(row['planned'] or 0, row['minimum'] or 0)
     if strength < 0:
         return None
-    if strength == 0 and (not exact or abs(away) > AMOUNT_ONLY or matcher.named(event)):
+    if strength == 0 and (not exact or abs(away) > AMOUNT_ONLY and not (slow and is_check(event)) or matcher.named(event)):
         return None
     if 0 < strength <= 1 and target and not exact and not .3 * (row['minimum'] or target) <= event['amount'] <= 3 * target:
         return None
@@ -212,8 +223,9 @@ def review(state, transactions, links, today, synced, dismissed=(), everyday=lam
     for event in free:
         if event['debt']:
             planned |= event['refs']
-    rows = [decorate(row, today) for row in schedule(state, today - timedelta(days=LOOK_BACK), today + timedelta(days=EARLY + 1))]
-    rows = [row for row in rows if row['scope'] == 'paycheck' and not row.get('expense') and not row.get('plan_removed')
+    rows = [decorate(row, today) for row in schedule(state, today - timedelta(days=CHECK_DAYS), today + timedelta(days=EARLY + 1))]
+    oldest = (today - timedelta(days=LOOK_BACK)).isoformat()
+    rows = [row for row in rows if (row['scheduled_on'] >= oldest or not row['bill_id']) and row['scope'] == 'paycheck' and not row.get('expense') and not row.get('plan_removed')
             and not row['duplicate'] and not row['skipped'] and (row['assumed'] or not row['settled'])]
     pairs = []
     for number, event in enumerate(free):

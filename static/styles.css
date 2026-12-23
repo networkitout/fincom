@@ -724,6 +724,13 @@ dialog .callout { margin-bottom: 0; }
 }
 
 /* What the bank shows, on Overview */
+.hero-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); font-size: var(--text-sm); }
+.hero-note p { margin: 0; flex: 1 1 auto; }
+.hero-note small { display: block; font-size: var(--text-xs); overflow-wrap: anywhere; }
+.uncleared { padding: 0 20px 18px; }
+.uncleared-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); padding-top: var(--space-2); font-size: var(--text-md); }
+.uncleared-row small { color: var(--muted); font-size: var(--text-sm); }
+.uncleared-row .late { color: var(--amber); font-weight: 650; }
 .overview-grid .cash-panel { grid-column: 1 / -1; min-width: 0; }
 .cash-panel .panel-head { flex-wrap: wrap; }
 .table-more { padding: var(--space-2) var(--space-5) var(--space-3); }
@@ -740,7 +747,7 @@ dialog .callout { margin-bottom: 0; }
 .bank-match .button:not(.link) { color: var(--accent-dark); border-color: var(--accent); background: var(--surface); }
 
 @media (max-width: 540px) {
-  .cash-panel .mini-metrics, .cash-note { padding-inline: 13px; }
+  .cash-panel .mini-metrics, .cash-note, .uncleared { padding-inline: 13px; }
   .insight:has(> .actions) { grid-template-columns: minmax(0, 1fr); }
   .table-more { padding-inline: 13px; }
 }
