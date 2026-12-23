@@ -5,7 +5,8 @@ from fincom.bankmatch import review
 from fincom.data import mutate
 from fincom.backup import check_workspace
 from fincom.planning import cash_outlook, dashboard, strategy_export
-from fincom.spending import IGNORE, analyze, label, payee
+from fincom.categories import FEES, IGNORE, automatic, is_expense, valid_target
+from fincom.spending import analyze, label, payee
 from test_bankmatch import TODAY, Bank
 
 
@@ -18,12 +19,12 @@ class Shop(Bank):
         self.state['bills'][-1]['starts_on'] = '2026-10-01'
         return self.state['bills'][-1]['id']
 
-    def analyze(self, sorting=(), today=TODAY, dismissed=(), synced=None):
+    def analyze(self, sorting=(), today=TODAY, dismissed=(), synced=None, exceptions=None):
         sorting = dict(sorting)
-        everyday = lambda text: sorting.get(payee(text), IGNORE) != IGNORE
+        everyday = lambda text: is_expense(sorting.get(payee(text)))
         rows = sorted(self.rows, key=lambda row: row['date'])      # The database keeps them in this order.
         seen = review(self.state, rows, self.links, today, synced or today, dismissed, everyday)
-        return {**seen, **analyze(self.state, rows, self.links, today, synced or today, seen, sorting, dismissed)}
+        return {**seen, **analyze(self.state, rows, self.links, today, synced or today, seen, sorting, dismissed, exceptions)}
 
     def notices(self, **options):
         return [(row['kind'], row.get('payee')) for row in self.analyze(**options)['notices']]
@@ -38,6 +39,91 @@ class PayeeTest(TestCase):
         self.assertEqual(payee('0042'), 'NO DESCRIPTION')
         self.assertEqual(payee('STREAMBOX.COM 8005551212'), 'STREAMBOX')
         self.assertEqual((label('CORNER CVS'), label('GYM CLUB')), ('Corner CVS', 'Gym Club'))
+
+
+class CategoryTest(TestCase):
+    def setUp(self):
+        self.bank = Shop()
+        self.bill = self.bank.bill('Travel Card', 20, 9000)
+        self.bank.card('Travel Card', self.bill)
+        self.charge('2026-12-14', 16000, 'AIRBNB * HM12')
+
+    def charge(self, day, amount, text):
+        self.bank.rows.append(self.bank.row('Travel Card', day, -amount, text))
+
+    def payees(self, *sorting, **options):
+        return {row['id']: row for row in self.bank.analyze(*sorting, **options)['payees']}
+
+    def test_card_purchases_are_listed_with_their_account(self):
+        self.bank.spent('2026-12-13', 2500, 'CORNER CAFE')
+        found = self.bank.analyze({'AIRBNB': 'category:Travel'})
+        self.assertEqual([(row['id'], row['to'], row['suggestion']) for row in found['payees']],
+                         [('AIRBNB', 'category:Travel', ''), ('CORNER CAFE', '', 'category:Dining')])
+        self.assertEqual(found['payees'][0]['purchases'][0]['account'], self.bank.links['Travel Card']['target'])
+        self.assertEqual([row['name'] for row in found['accounts']], ['Spending account', 'Travel Card'])
+
+    def test_interest_and_balance_transfers_name_themselves(self):
+        for text, to in (('INTEREST CHARGE:PURCHASES', FEES), ('LATE FEE - OCT PAYMENT PAST DUE', FEES), ('BALANCE TRANSFER - TRANSACTION FEE', FEES),
+                         ('INTEREST CHARGE-BALANCE TRANSFERS', FEES), ('BALANCE TRANSFER TO 1234', IGNORE), ('SQ *COFFEE BAR', '')):
+            self.assertEqual(automatic({'target': 'debt:x', 'amount': 500, 'text': text}), to, text)
+        self.assertEqual(automatic({'target': 'spending', 'amount': 500, 'text': 'WIRE FEE'}), '')
+        self.charge('2026-12-15', 500000, 'BALANCE TRANSFER TO 1234')
+        self.assertEqual(self.payees()['BALANCE']['to'], IGNORE)
+        self.assertEqual(self.payees({'BALANCE': 'category:Other'})['BALANCE']['to'], 'category:Other')
+
+    def test_a_single_purchase_can_differ_from_its_payee(self):
+        self.charge('2026-12-15', 4000, 'AIRBNB GIFT CARD')
+        self.charge('2026-12-15', 4100, 'AIRBNB * HM34')
+        ref = next(row['ref'] for row in self.payees()['AIRBNB']['purchases'] if row['amount'] == 4100)
+        found = self.payees({'AIRBNB': 'category:Travel'}, exceptions={ref: 'category:Gifts & donations'})
+        self.assertEqual([(row['amount'], row['to']) for row in found['AIRBNB']['purchases']],
+                         [(4100, 'category:Gifts & donations'), (16000, 'category:Travel')])
+
+    def test_one_purchase_can_count_toward_an_expense(self):
+        food = self.bank.expense()
+        self.bank.spent('2026-12-13', 2500, 'CORNER STORE')
+        ref = self.payees()['CORNER STORE']['purchases'][0]['ref']
+        self.assertEqual(self.bank.analyze(exceptions={ref: food})['occurrences'][f'{food}@2026-12-11']['amount'], 2500)
+
+    def test_card_purchases_do_not_use_up_the_paycheck_budget(self):
+        food = self.bank.expense()
+        self.charge('2026-12-15', 4000, 'KROGER 12')
+        found = self.bank.analyze({'KROGER': food})
+        self.assertEqual((found['occurrences'], found['expenses'], self.payees({'KROGER': food})['KROGER']['to']), ({}, [], food))
+
+    def test_bill_payments_take_the_bills_category_and_card_payments_are_left_out(self):
+        power = self.bank.bill('City Power', 15, 8000)
+        self.bank.spent('2026-12-15', 8000, 'CITY POWER BILL')
+        self.bank.spent('2026-12-18', 9000, 'TRAVEL CARD EPAY')
+        self.bank.rows.append(self.bank.row('Travel Card', '2026-12-19', 9000, 'PAYMENT THANK YOU'))
+        found = self.bank.analyze()
+        self.assertEqual([(row['name'], row['to'], row['amount']) for row in found['bills']], [('City Power', 'category:Utilities', 8000)])
+        self.bank.paid(power, 8000, '2026-12-15')
+        self.assertEqual(self.bank.analyze()['bills'], found['bills'])
+
+    def test_a_category_does_not_stop_a_bill_from_matching_or_hide_a_subscription(self):
+        self.bank.bill('City Power', 15, 8000)
+        self.bank.spent('2026-12-15', 8000, 'CITY POWER BILL')
+        sorting = {'CITY POWER': 'category:Utilities', 'STREAMBOX': 'category:Subscriptions'}
+        for day in ('2026-10-20', '2026-11-20', '2026-12-20'):
+            self.bank.spent(day, 1599, 'STREAMBOX')
+        found = self.bank.analyze(sorting)
+        self.assertEqual((len(found['found']), [row['kind'] for row in found['notices']]), (1, ['recurring']))
+
+    def test_suggestions_prefer_your_own_expense(self):
+        fuel = self.bank.expense('Fuel')
+        for day, text in (('2026-12-12', 'GIANT EAGLE GETGO 12'), ('2026-12-12', 'GIANT EAGLE 55'), ('2026-12-13', 'ONLINE TRANSFER TO SAV 1234'),
+                          ('2026-12-13', 'JOES THINGS')):
+            self.bank.spent(day, 3100, text)
+        self.bank.spent('2026-12-13', 100, 'TRAVEL CARD AUTOPAY')
+        found = {name: row['suggestion'] for name, row in self.payees().items()}
+        self.assertEqual((found['GIANT EAGLE GETGO'], found['GIANT EAGLE'], found['SAV'], found['TRAVEL'], found['JOES THINGS']), (fuel, 'category:Groceries', IGNORE, IGNORE, ''))
+
+    def test_targets_are_checked(self):
+        for good in ('', IGNORE, 'food', 'category:Movie night'):
+            self.assertTrue(valid_target(good, {'food'}), good)
+        for bad in (None, 'gone', 'category:', 'category: Two  spaces', 'category:' + 'x' * 41, 'category:a\nb'):
+            self.assertFalse(valid_target(bad, {'food'}), bad)
 
 
 class ExpenseTest(TestCase):

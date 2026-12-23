@@ -116,8 +116,8 @@ function payCell(row) {
     extra: row.expense || row.skipped ? '' : `<button type="button" class="button link small skip-button" data-command="skip-bill"
       data-id="${h(row.id)}" title="Nothing to pay this time" aria-label="${h(`Skip ${row.name}`)}"${pending}>Skip</button>`,
   });
-  if (!row.paid && !row.expense) return form + bankNote(row);
-  return `${form}${bankNote(row)}<div class="amount-note">
+  if (!row.paid && !row.expense) return form + bankNote(row) + billAmountsNote(row);
+  return `${form}${bankNote(row)}${billAmountsNote(row)}<div class="amount-note">
     ${row.paid ? `<span>${money(row.paid)} ${row.expense ? 'spent' : 'paid'} so far</span>${undo}` : ''}
     ${row.expense ? link('close-expense', 'Done spending', `Done spending on ${row.name}`, ' title="Release the unspent budget"') : ''}</div>`;
 }
@@ -230,6 +230,19 @@ function cashPanel() {
       ${row.period === selectedPeriod().index ? '' : button('Show', 'period', {id: row.period, style: 'link small', title: `Show ${row.name}`})}</div>`).join('')}
     ${unclearedList(cash.uncleared)}
   </section>`;
+}
+
+// A payment saved before its bill changed. Afterwards it follows the bill, unless the person keeps its own amounts.
+function billAmountsNote(row) {
+  if (!row.bill_amounts) return '';
+  const {planned, minimum} = row.bill_amounts;
+  const samePlan = (planned ?? 0) === (row.planned ?? 0);
+  const [says, use, keep] = samePlan ? [`Its bill’s minimum is ${money(minimum)}`, 'Use it', `Keep ${row.minimum == null ? 'it blank' : money(row.minimum)}`] :
+    [`Its bill says ${money(planned)}`, `Use ${money(planned)}`, `Keep ${money(row.planned)}`];
+  const choice = (operation, label, style) => `<button type="button" class="button small ${style}" data-command="match-bill" data-id="${h(row.id)}"
+    data-operation="${operation}" data-key="${h(`match:${operation}:${row.id}`)}" aria-label="${h(`${says}. ${label} for ${row.name}`)}"${
+    quickPending.has(row.id) ? ' disabled' : ''}>${label}</button>`;
+  return `<div class="budget-offer"><span class="meta">${h(says)}</span>${choice('use', use, '')}${choice('keep', keep, 'link')}</div>`;
 }
 
 // After paying a different amount than planned, offer to budget that amount from now on.
@@ -365,6 +378,10 @@ document.addEventListener('toggle', event => {
 document.addEventListener('click', event => {
   const control = event.target.closest('[data-command]');
   if (control?.dataset.command === 'deposit') answerDeposit(control.dataset.id, control.dataset.operation, control);
+  if (control?.dataset.command === 'match-bill') {
+    const {id, operation} = control.dataset;
+    queueRowAction(control, 'match-bill', {id, operation}, `${getItem(id).name} ${operation === 'use' ? 'now matches its bill' : 'keeps its own amounts'}.`);
+  }
   if (control?.dataset.command === 'payment-cleared') {
     const {id, paymentId} = control.dataset;
     const {name, amount} = view.cash.uncleared.find(row => row.payment_id === paymentId);

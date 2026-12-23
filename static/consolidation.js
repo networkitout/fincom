@@ -129,7 +129,7 @@ function setLoanFields(editor) {
   fields.principal.value = numberValue(prior?.principal ?? (loan ? latest(loan).amount : null));
   fields.fee.value = numberValue(prior?.fee ?? 0);
   fields.principal.readOnly = fields.fee.readOnly = !!prior;
-  fields.monthly.value = numberValue(loan?.regular ?? loan?.minimum);
+  fields.monthly.value = numberValue(loan ? debtRegular(loan) ?? debtMinimum(loan) : null);
   editor.querySelector('[data-loan-note]').textContent = bill ?
     `Using the existing ${bill.name} bill. ${prior ? 'Original loan terms are locked.' : 'Verify the original principal.'} The loan balance stays unchanged.` :
     'Creates a monthly paycheck bill starting on the first due date. Only include fees deducted from the proceeds.';

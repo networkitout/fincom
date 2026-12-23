@@ -2,12 +2,13 @@ import os
 import re
 import sqlite3
 import sys
+from collections import Counter
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from json import dumps, loads
 from uuid import uuid4
 
-from .planning import (budget_offer, decorate, payday, period_index, saved_payment_rows, schedule,
+from .planning import (budget_offer, decorate, estimate, payday, period_index, saved_payment_rows, schedule,
                        scheduled_date)
 
 
@@ -44,6 +45,7 @@ BACKUP_FORMAT = 'fincom-backup-v1'
 HISTORY_LIMIT = 50
 DAILY_BACKUP_LIMIT = 30
 DAILY_PREFIX = 'fincom-auto-'
+PAYOFF_DAYS = 62        # far enough past a payoff to reach the next monthly due date
 
 
 def backup_document(workspace, saved_on):
@@ -327,9 +329,30 @@ def save_bill(state, payload, today, expense=False):
             elif values['active'] and item.pop('paused_by_archive', False):
                 item.pop('plan_removed', None)
     replace(state['bills'], values)
+    if old:
+        follow_bill(state, old, values, today)
     for debt in state['debts']:
         if debt['bill_id'] == values['id']:
             debt['scope'] = values['scope']
+            if old and old['typical'] != values['typical']:
+                debt['regular'] = None
+
+
+def follow_bill(state, old, new, today):
+    """Move upcoming payments along with their bill, except amounts the person set for one payment."""
+    start = payday(state['settings'], period_index(state['settings'], today)).isoformat()
+    changes = {'planned': (estimate(old), estimate(new)), 'minimum': (old['minimum'], new['minimum'])}
+    # A payment split into several entries was divided by hand.
+    entries = Counter(item['due_on'] for item in state['items'] if item['bill_id'] == new['id'] and not item.get('plan_removed'))
+    for item in state['items']:
+        if (item['bill_id'] != new['id'] or scheduled_date(item) < start or item['payments'] or item.get('own_amounts')
+                or item['due_on'] and entries[item['due_on']] > 1
+                or item.get('plan_removed') or item.get('expense_closed')):
+            continue
+        for field, (before, after) in changes.items():
+            if before != after and item[field] == before:
+                item[field] = after
+                item.pop('verified_on', None)
 
 
 def frequency(bill):
@@ -354,7 +377,7 @@ def delete_recurring(state, identifier, today):
     state['items'] = kept
     for debt in state['debts']:
         if debt['bill_id'] == identifier:
-            debt.update(bill_id=None, minimum=bill['minimum'])
+            debt.update(bill_id=None, minimum=bill['minimum'], regular=bill['typical'])
     state['bills'].remove(bill)
 
 
@@ -386,11 +409,17 @@ def save_cash_account(state, payload, today):
     })
 
 
-def save_debt(state, payload, today):
+def save_debt(state, payload, today, settle=False):
+    """A linked debt keeps its minimum and regular payment on its bill, so each has one value.
+
+    Older workspaces can hold a second regular payment on the debt. It stays until the person picks one, which `settle`
+    says they did.
+    """
     identifier = payload.get('id')
     old = find(state['debts'], identifier) if identifier else {}
     linked = payload.get('bill_id')
     minimum = integer(payload.get('minimum'), 'statement minimum')
+    regular = integer(payload.get('regular'), 'regular payment')
     if linked:
         bill = find(state['bills'], linked)
         if bill.get('expense'):
@@ -398,8 +427,15 @@ def save_debt(state, payload, today):
         scope = bill['scope']
         if any(debt['id'] != identifier and debt['bill_id'] == linked for debt in state['debts']):
             raise ValueError('That bill already has a linked debt.')
-        if minimum != bill['minimum']:
-            save_bill(state, {**bill, 'minimum': minimum}, today)
+        if old.get('bill_id') != linked:
+            # A blank box says nothing about a bill that was only just linked.
+            minimum = bill['minimum'] if minimum is None else minimum
+            regular = bill['typical'] if regular is None else regular
+        differs = old.get('bill_id') == linked and old['regular'] not in {None, bill['typical']}
+        unsettled = old['regular'] if differs and regular == bill['typical'] and not settle else None
+        if (minimum, regular) != (bill['minimum'], bill['typical']):
+            save_bill(state, {**bill, 'minimum': minimum, 'typical': regular}, today)
+        regular = unsettled
     else:
         scope = choice(payload.get('scope'), SCOPES, 'funding source')
     history = balance_history(old.get('history', []), payload, today)
@@ -409,7 +445,7 @@ def save_debt(state, payload, today):
         'kind': choice(payload.get('kind'), KINDS, 'debt type'), 'scope': scope,
         'bill_id': linked or None, 'apr': apr,
         'apr_verified': boolean(payload.get('apr_verified'), 'APR verification') and apr is not None,
-        'regular': integer(payload.get('regular'), 'regular payment'), 'minimum': None if linked else minimum,
+        'regular': regular, 'minimum': None if linked else minimum,
         'cadence': name(payload.get('cadence'), 'payment cadence'),
         'active': boolean(payload.get('active'), 'active status'),
         'notes': string(payload.get('notes'), 'notes'), 'history': history, 'promos': old.get('promos', []),
@@ -459,10 +495,11 @@ def quick_edit(state, payload, today):
         save_promotion(state, {**offer, **change, 'debt_id': debt['id']})
     elif kind == 'debt':
         debt = find(state['debts'], payload.get('id'))
-        minimum = find(state['bills'], debt['bill_id'])['minimum'] if debt['bill_id'] else debt.get('minimum')
+        bill = find(state['bills'], debt['bill_id']) if debt['bill_id'] else {}
+        amounts = {'minimum': bill.get('minimum', debt.get('minimum')), 'regular': bill.get('typical', debt['regular'])}
         if field == 'apr' and change['apr'] != debt['apr']:
             change['apr_verified'] = False
-        save_debt(state, {**debt, 'minimum': minimum, **change}, today)
+        save_debt(state, {**debt, **amounts, **change}, today, settle=field == 'regular')
     else:
         bill = find(state['bills'], payload.get('id'))
         repeats = frequency(bill)
@@ -533,6 +570,8 @@ def save_item(state, payload):
             item.pop('skipped_on', None)
             for event in item['payments']:
                 event.pop('settles', None)
+            if item['bill_id']:
+                item['own_amounts'] = True
         item.pop('quick_snapshot', None)
         item.setdefault('cycle', (item['due_on'] or item['planned_on'])[:7])
         item.update(updated)
@@ -668,6 +707,38 @@ def quick_item(state, payload, today):
     drop_unused_quick_item(state, item)
 
 
+def match_bill(state, payload):
+    """Settle a payment whose amounts differ from its bill: take the bill's, or keep its own."""
+    item = find(state['items'], payload.get('id'))
+    if choice(payload.get('operation'), ('use', 'keep'), 'amount choice') == 'keep':
+        item['own_amounts'] = True
+        return
+    if item['payments'] or item.get('plan_removed'):
+        raise ValueError('This payment changed. Reload to see the latest.')
+    bill = find(state['bills'], item['bill_id'])
+    item.update(planned=estimate(bill), minimum=bill['minimum'])
+    for key in ('own_amounts', 'verified_on'):
+        item.pop(key, None)
+
+
+def plan_payoff(state, payload, today):
+    """Put a debt's payoff on its next bill payment, so it counts in that pay period and the bank can match it."""
+    debt = find(state['debts'], payload.get('id'))
+    amount = integer(payload.get('amount'), 'payoff amount', minimum=1, optional=False)
+    when = day(payload.get('date'), 'payment date', optional=False)
+    if when < today.isoformat():
+        raise ValueError('Choose today or a later date for the payoff.')
+    rows = schedule(state, today, date.fromisoformat(when) + timedelta(days=PAYOFF_DAYS))
+    row = next((row for row in rows if debt['bill_id'] and row['bill_id'] == debt['bill_id'] and not row['payments']
+                and not row.get('plan_removed') and (row['due_on'] or row['scheduled_on']) >= when), None)
+    if row is None:
+        raise ValueError('This debt has no upcoming bill payment to plan. Check its linked bill in Debt tracker.')
+    item = get_item(state, row['id'])
+    for key in ('skipped_on', 'verified_on', 'quick_snapshot'):
+        item.pop(key, None)
+    item.update(planned=amount, planned_on=when, own_amounts=True)
+
+
 def answer_budget_offer(state, payload, today):
     operation = choice(payload.get('operation'), ('update', 'keep'), 'budget choice')
     item = find(state['items'], payload.get('id'))
@@ -686,7 +757,8 @@ def answer_budget_offer(state, payload, today):
     after = max(scheduled_date(item), today.isoformat())
     for other in state['items']:
         if (other['bill_id'] == bill['id'] and other is not item and scheduled_date(other) > after
-                and not other['payments'] and not other.get('plan_removed') and not other.get('expense_closed')
+                and not other['payments'] and not other.get('own_amounts') and not other.get('plan_removed')
+                and not other.get('expense_closed')
                 and not rows.get(other['id'], {}).get('duplicate')):
             other['planned'] = max(offer['amount'], other['minimum'] or 0)
 
@@ -801,6 +873,8 @@ def mutate(state, action, payload, today):
         case 'payment': log_payment(state, payload, today)
         case 'quick-item': quick_item(state, payload, today)
         case 'budget-offer': answer_budget_offer(state, payload, today)
+        case 'match-bill': match_bill(state, payload)
+        case 'payoff': plan_payoff(state, payload, today)
         case 'deposit': change_deposit(state, payload, today)
         case 'payment-cleared':
             # For money that left some other way, so Cash until payday stops waiting for it.

@@ -1,6 +1,6 @@
 """Everyday spending and surprises in bank transactions.
 
-People sort payees into their recurring expenses once, and FinCom adds up the purchases. Like bankmatch, nothing here
+People choose a category or a recurring expense for each payee once, and FinCom adds up the purchases. Like bankmatch, nothing here
 changes the workspace.
 """
 import re
@@ -9,9 +9,9 @@ from hashlib import sha256
 from math import ceil
 
 from .bankmatch import NOISE, PAID_WORDS, Matcher, days_apart, reference, words
+from .categories import CATEGORY, IGNORE, NAMES, Categorizer, automatic, is_expense
 from .planning import decorate, payday, period_index, schedule
 
-IGNORE = 'ignore'           # a payee that isn't spending, such as a transfer to savings
 AVERAGE_DAYS = 84           # twelve weeks smooths out a big shop
 LEAST_DAYS = 28
 CYCLE_DAYS = {'biweekly': 14, 'monthly': 365 / 12, 'quarterly': 365 / 4}
@@ -59,7 +59,7 @@ def frequency(bill):
     return 'biweekly' if bill.get('every_two_weeks_from') else 'quarterly' if bill.get('quarterly_from') else 'monthly'
 
 
-def spent_by_occurrence(state, rows, sorting, today):
+def spent_by_occurrence(state, rows, today):
     """Purchases for each expense occurrence in this pay period and the last one.
 
     An occurrence covers the days from the start of its pay period until the next occurrence's period starts.
@@ -74,7 +74,7 @@ def spent_by_occurrence(state, rows, sorting, today):
     bills = {bill['id']: bill for bill in state['bills']}
     result = {}
     for bill, occurrences in planned.items():
-        mine = [row for row in rows if sorting.get(row['payee']) == bill]
+        mine = [row for row in rows if row['to'] == bill]
         starts = []
         for row in occurrences:
             when = date.fromisoformat(row['scheduled_on'])
@@ -97,15 +97,15 @@ def spent_by_occurrence(state, rows, sorting, today):
     return result
 
 
-def averages(state, rows, sorting, since, synced):
+def averages(state, rows, since, synced):
     """What each recurring expense really costs per occurrence, next to its budget."""
     days = min(AVERAGE_DAYS, (synced - date.fromisoformat(since)).days + 1)
     start = (synced - timedelta(days=days - 1)).isoformat()
     result = []
     for bill in state['bills']:
-        if not bill['active'] or not bill.get('expense') or bill['id'] not in sorting.values():
+        if not bill['active'] or not bill.get('expense') or all(row['to'] != bill['id'] for row in rows):
             continue
-        total = sum(row['amount'] for row in rows if sorting.get(row['payee']) == bill['id'] and row['date'] >= start)
+        total = sum(row['amount'] for row in rows if row['to'] == bill['id'] and row['date'] >= start)
         average = round(total / days * CYCLE_DAYS[frequency(bill)]) if days >= LEAST_DAYS else None
         # Rounded up to the next five dollars, because nobody budgets to the cent.
         suggested = ceil(average / 500) * 500 if average and average > 0 else None
@@ -115,28 +115,52 @@ def averages(state, rows, sorting, since, synced):
     return result
 
 
-def by_payee(rows, sorting, synced):
+def by_payee(state, rows, categorizer, synced):
+    """Everyday purchases grouped by payee, and the payments that belong to bills."""
     recent = (synced - timedelta(days=29)).isoformat()
+    names = {bill['id']: bill['name'] for bill in state['bills']}
+    sorting = categorizer.sorting
     groups = {}
     for row in rows:
         groups.setdefault(row['payee'], []).append(row)
-    result = []
+    result, bills = [], []
+
+    def bill_payment(row, planned):
+        bills.append({'date': row['date'], 'amount': row['amount'], 'text': row['text'], 'account': row['target'], 'to': planned['to'],
+                      'name': names.get(categorizer.paid_for.get(planned['ref']), label(row['payee']))})
+
     for name, found in groups.items():
         # Once a payee is known to be a bill, its older payments aren't everyday spending either.
-        if name not in sorting and 3 * sum(row['planned'] for row in found) >= len(found):
+        planned = [row for row in found if row['planned']]
+        for row in planned:
+            bill_payment(row, row)
+        if name not in sorting and 3 * len(planned) >= len(found):
+            for row in found:
+                if not row['planned']:
+                    bill_payment(row, planned[-1])
             continue
         found = [row for row in found if not row['planned']]
         if not any(row['amount'] > 0 for row in found):
             continue
-        result.append({'id': name, 'name': label(name), 'to': sorting.get(name, ''), 'count': sum(row['amount'] > 0 for row in found),
+        last = [row for row in found if row['amount'] > 0][-1]
+        to = sorting.get(name) or automatic(last)
+        result.append({'id': name, 'name': label(name), 'to': to, 'suggestion': '' if to else categorizer.suggest(last), 'count': sum(row['amount'] > 0 for row in found),
                        'recent': sum(row['amount'] for row in found if row['date'] >= recent),
                        'total': sum(row['amount'] for row in found), 'last': found[-1]['date'],
-                       'purchases': [{key: row[key] for key in ('date', 'amount', 'text')} for row in reversed(found)]})
-    return sorted(result, key=lambda row: (-row['total'], row['id']))
+                       'purchases': [{'date': row['date'], 'amount': row['amount'], 'text': row['text'], 'ref': row['ref'],
+                                      'account': row['target'], 'to': row['to'], 'own': categorizer.exceptions.get(row['ref'], '')}
+                                     for row in reversed(found)]})
+    return sorted(result, key=lambda row: (-row['total'], row['id'])), [row for row in bills if row['to'] != IGNORE]
+
+
+def account_names(state):
+    return {'spending': state['settings']['account'], **{f"debt:{debt['id']}": debt['name'] for debt in state['debts']}}
 
 
 def recurring_notices(state, rows, sorting, first, synced):
-    names = {'spending': state['settings']['account'], **{f"debt:{debt['id']}": debt['name'] for debt in state['debts']}}
+    names = account_names(state)
+    # A category says what a charge is for, not that it's planned.
+    sorting = {name: target for name, target in sorting.items() if not target.startswith(CATEGORY)}
     matcher = Matcher(state, [])
     in_plan = {row['payee'] for row in rows if row['planned']}
     groups = {}
@@ -231,11 +255,16 @@ def paycheck_notices(found, today, synced):
             yield {**notice, 'amount': amount, 'ref': min(refs)}
 
 
-def analyze(state, transactions, links, today, synced, seen, sorting, dismissed=()):
-    """`seen` is what bankmatch.review() found, and `sorting` maps a payee to an expense or IGNORE."""
+def analyze(state, transactions, links, today, synced, seen, sorting, dismissed=(), exceptions=None):
+    """`seen` is what bankmatch.review() found, `sorting` maps a payee to a target (see categories), and
+    `exceptions` does the same for single purchases."""
     expenses = {bill['id'] for bill in state['bills'] if bill['active'] and bill.get('expense')}
-    sorting = {name: target for name, target in sorting.items() if target == IGNORE or target in expenses}
+    kept = lambda targets: {key: target for key, target in targets.items() if not is_expense(target) or target in expenses}
+    sorting, exceptions = kept(sorting), kept(exceptions or {})
+    categorizer = Categorizer(state, Matcher(state, []), seen['planned'], sorting, exceptions)
     rows = list(charges(transactions, links, seen['planned']))
+    for row in rows:
+        row['to'] = categorizer.target(row)
     own = [row for row in rows if row['target'] == 'spending']
     # A payment for a bill can't also use up an expense's budget.
     bought = [row for row in own if not row['planned']]
@@ -254,12 +283,19 @@ def analyze(state, transactions, links, today, synced, seen, sorting, dismissed=
     # A new charge's own notice already says that its price rose.
     new = {notice['payee'] for notice in notices if notice['kind'] == 'recurring'}
     notices = [notice for notice in notices if notice['kind'] != 'increase' or notice['payee'] not in new]
+    # A loan's own charges are covered by its payments, so only cards add spending of their own.
+    cards = {f"debt:{debt['id']}" for debt in state['debts'] if debt['kind'] == 'revolving'}
+    payees, bills = by_payee(state, [row for row in rows if row['target'] in {'spending', *cards}], categorizer, synced)
+    names = account_names(state)
+    used = {target.removeprefix(CATEGORY) for target in [*sorting.values(), *exceptions.values(), *(row['to'] for row in bills)]
+            if target.startswith(CATEGORY)}
     order = {'paycheck': 0, 'increase': 1, 'recurring': 2}
     return {
-        'occurrences': spent_by_occurrence(state, bought, sorting, today),
-        'payees': by_payee(own, sorting, synced),
-        'expenses': averages(state, bought, sorting, first['spending'], synced) if 'spending' in first else [],
+        'occurrences': spent_by_occurrence(state, bought, today),
+        'payees': payees, 'bills': bills, 'categories': sorted({*NAMES, *used}, key=str.casefold),
+        'accounts': [{'id': target, 'name': names[target], 'since': since} for target, since in first.items() if target in {'spending', *cards}],
+        'expenses': averages(state, bought, first['spending'], synced) if 'spending' in first else [],
         'notices': sorted(notices, key=lambda notice: (order[notice['kind']], -(notice['amount'] or 0))),
         'extras': extra_deposits(state, deposits, paid, dismissed),
-        'since': first.get('spending'),
+        'since': first.get('spending'), 'period_start': payday(state['settings'], period_index(state['settings'], today)).isoformat(),
     }

@@ -219,8 +219,9 @@ class BankSync:
             db.execute('CREATE TABLE IF NOT EXISTS links (account TEXT PRIMARY KEY, target TEXT, flip INTEGER)')
             db.execute('CREATE TABLE IF NOT EXISTS transactions (account TEXT, id TEXT, posted TEXT, amount INTEGER, '
                        'description TEXT, PRIMARY KEY (account, id))')
-            # The expense each payee counts toward, or 'ignore'.
+            # What each payee's purchases are for, and single purchases that differ from their payee. See categories.py.
             db.execute('CREATE TABLE IF NOT EXISTS sorting (payee TEXT PRIMARY KEY, target TEXT)')
+            db.execute('CREATE TABLE IF NOT EXISTS exceptions (ref TEXT PRIMARY KEY, target TEXT, saved TEXT)')
             # Suggestions the person turned down.
             db.execute('CREATE TABLE IF NOT EXISTS dismissed (ref TEXT, item TEXT, saved TEXT, PRIMARY KEY (ref, item))')
         os.chmod(path, 0o600)
@@ -287,6 +288,7 @@ class BankSync:
             db.execute('DELETE FROM transactions')
             db.execute('DELETE FROM dismissed')
             db.execute('DELETE FROM sorting')
+            db.execute('DELETE FROM exceptions')
 
     def fetch(self, zone, manual=False):
         with self.lock:
@@ -333,6 +335,7 @@ class BankSync:
         with closing(self.connect()) as db, db:
             db.executemany('INSERT OR REPLACE INTO transactions VALUES (?, ?, ?, ?, ?)', rows)
             db.execute('DELETE FROM transactions WHERE posted < ?', (oldest,))
+            db.execute('DELETE FROM exceptions WHERE saved < ?', (oldest,))
             # A subscription stays dismissed, because its next charge would bring it straight back.
             db.execute("DELETE FROM dismissed WHERE saved < ? AND item NOT LIKE 'notice:recurring:%'", (oldest,))
         self._save_status(problem=None, last_sync=self.clock(), accounts=accounts, messages=list(dict.fromkeys(messages)), sign_in=sign_in,
@@ -367,11 +370,23 @@ class BankSync:
         with closing(self.connect()) as db:
             return dict(db.execute('SELECT payee, target FROM sorting'))
 
-    def sort_payee(self, payee, target):
+    def sort_payees(self, chosen):
         with closing(self.connect()) as db, db:
-            db.execute('DELETE FROM sorting WHERE payee = ?', (payee,))
+            for payee, target in chosen.items():
+                db.execute('DELETE FROM sorting WHERE payee = ?', (payee,))
+                if target:
+                    db.execute('INSERT INTO sorting VALUES (?, ?)', (payee, target))
+
+    def exceptions(self):
+        with closing(self.connect()) as db:
+            return dict(db.execute('SELECT ref, target FROM exceptions'))
+
+    def sort_purchase(self, ref, target, day):
+        """`day` is the purchase's own date, so its category is forgotten along with it."""
+        with closing(self.connect()) as db, db:
+            db.execute('DELETE FROM exceptions WHERE ref = ?', (ref,))
             if target:
-                db.execute('INSERT INTO sorting VALUES (?, ?)', (payee, target))
+                db.execute('INSERT INTO exceptions VALUES (?, ?, ?)', (ref, target, day))
 
     def _forget_unlinked(self, db):
         """Keep no transactions for an account once it stops feeding the spending account or a debt."""

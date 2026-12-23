@@ -13,12 +13,13 @@ from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 from .auth import COOKIE, SESSION_SECONDS, Auth, Locked, NotReady, WrongPassword, auth_path, set_from_terminal
-from .bankmatch import review
+from .bankmatch import reference, review
 from .banksync import BankError, BankSync, apply_balances, bank_path, create_account, targets
 from .backup import MAX_BACKUP, make_backup, read_backup
+from .categories import is_expense, valid_target
 from .data import Conflict, Store, mutate, subject
 from .planning import cash_outlook, dashboard, future_income_plan, payoff_plan, projected_load, review_backlog, strategy_export
-from .spending import IGNORE, analyze, payee
+from .spending import analyze, payee
 from .workbook import MAX_UPLOAD, read_workbook
 
 
@@ -171,8 +172,9 @@ class Handler(BaseHTTPRequestHandler):
                         'backup_reminder_days': getattr(self.server, 'backup_reminder_days', 30)}
             if query.get('insights') == ['1']:
                 response['insights'] = projected_load(state, today)
+            if query.get('spending') == ['1']:
                 seen, _ = compare_with_bank(self.server, state, today)
-                response['spending'] = {key: seen[key] for key in ('payees', 'expenses', 'notices', 'since')}
+                response['spending'] = {key: seen[key] for key in SPENDING_KEYS}
             if query.get('bill_reviews') == ['1']:
                 backlog = review_backlog(state, today)
                 response['bill_reviews'] = backlog['rows']
@@ -296,6 +298,11 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as error:
             self.send_json(400, {'error': str(error)})
 
+    def check_targets(self, chosen):
+        expenses = {row['id'] for row in self.server.store.read()['bills'] if row['active'] and row.get('expense')}
+        if not all(valid_target(target, expenses) for target in chosen):
+            raise ValueError('Choose a category of up to 40 characters, or a recurring expense that still exists.')
+
     def handle_bank(self, path):
         bank, zone = self.server.bank, self.server.zone
         try:
@@ -316,13 +323,18 @@ class Handler(BaseHTTPRequestHandler):
                 bank.dismiss(ref, item, self.today())
                 self.send_json(200, {})
             elif path == '/api/bank/payee':
-                name, target = request.get('payee'), request.get('to')
-                expenses = {row['id'] for row in self.server.store.read()['bills'] if row['active'] and row.get('expense')}
-                if not isinstance(name, str) or name not in {payee(row['text']) for row in bank.transactions()}:
+                chosen = request.get('payees')
+                if not isinstance(chosen, dict) or not chosen or not set(chosen) <= {payee(row['text']) for row in bank.transactions()}:
                     raise ValueError('That payee is no longer in your transactions. Reload to see the latest.')
-                if not isinstance(target, str) or target not in {'', IGNORE, *expenses}:
-                    raise ValueError('Choose a recurring expense that still exists.')
-                bank.sort_payee(name, target)
+                self.check_targets(chosen.values())
+                bank.sort_payees(chosen)
+                self.send_json(200, {})
+            elif path == '/api/bank/purchase':
+                days = {reference(row['account'], row['id']): row['date'] for row in bank.transactions()}
+                if not isinstance(request.get('ref'), str) or request['ref'] not in days:
+                    raise ValueError('That purchase is no longer in your transactions. Reload to see the latest.')
+                self.check_targets([request.get('to')])
+                bank.sort_purchase(request['ref'], request['to'], days[request['ref']])
                 self.send_json(200, {})
             elif path == '/api/bank/disconnect':
                 bank.disconnect()
@@ -401,8 +413,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 BANK_PATHS = {'/api/bank/connect', '/api/bank/links', '/api/bank/create', '/api/bank/sync', '/api/bank/dismiss', '/api/bank/payee',
-              '/api/bank/disconnect'}
-BANK_FORMS = {'/api/bank/connect', '/api/bank/links', '/api/bank/create', '/api/bank/dismiss', '/api/bank/payee'}
+              '/api/bank/purchase', '/api/bank/disconnect'}
+SPENDING_KEYS = ('payees', 'bills', 'categories', 'accounts', 'expenses', 'notices', 'since', 'period_start')
+BANK_FORMS = BANK_PATHS - {'/api/bank/sync', '/api/bank/disconnect'}
 
 
 def compare_with_bank(server, state, today):
@@ -410,13 +423,14 @@ def compare_with_bank(server, state, today):
     bank = server.bank
     synced = bank.status().get('last_sync') if bank.connected() else None
     if not synced:
-        nothing = {'found': {}, 'missing': {}, 'occurrences': {}, 'extras': [], 'payees': [], 'expenses': [], 'notices': [], 'since': None}
+        nothing = {'found': {}, 'missing': {}, 'occurrences': {}, 'extras': [], 'payees': [], 'bills': [],
+                   'categories': [], 'accounts': [], 'expenses': [], 'notices': [], 'since': None, 'period_start': None}
         return nothing, cash_outlook(state, today)
     links = {account: link for account, link in bank.links().items() if link['target'] in targets(state)}
     transactions, sorting, dismissed = bank.transactions(), bank.sorting(), bank.dismissed()
     synced = datetime.fromtimestamp(synced, server.zone).date()
-    seen = review(state, transactions, links, today, synced, dismissed, lambda text: sorting.get(payee(text), IGNORE) != IGNORE)
-    seen = {**seen, **analyze(state, transactions, links, today, synced, seen, sorting, dismissed)}
+    seen = review(state, transactions, links, today, synced, dismissed, lambda text: is_expense(sorting.get(payee(text))))
+    seen = {**seen, **analyze(state, transactions, links, today, synced, seen, sorting, dismissed, bank.exceptions())}
     return seen, cash_outlook(state, today, seen)
 
 

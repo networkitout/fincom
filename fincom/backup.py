@@ -190,6 +190,7 @@ def check_workspace(state):
     for row in state['items']:
         flag(row.get('expense', False))
         flag(row.get('expense_closed', False))
+        flag(row.get('own_amounts', False))
         flag(row.get('plan_removed', False))
         if flag(row.get('paused_by_archive', False)) and not row.get('plan_removed'):
             raise ValueError

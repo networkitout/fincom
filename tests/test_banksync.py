@@ -491,11 +491,12 @@ class BankServerTest(ServerTest):
         self.post('/api/bank/connect', {'token': TOKEN})
         self.post('/api/bank/links', {'links': {'check': {'target': 'spending', 'flip': False}}})
         self.server.bank.fetch(ZONE)
-        spending = lambda: self.request('GET', '/api/view?insights=1')[1]['spending']
+        spending = lambda: self.request('GET', '/api/view?spending=1')[1]['spending']
         self.assertEqual({row['id']: row['to'] for row in spending()['payees']}, {'KROGER': '', 'STREAMBOX': ''})
-        for bad in ({}, {'payee': 'NOBODY', 'to': food}, {'payee': 'KROGER', 'to': 'other'}, {'payee': ['KROGER'], 'to': food}, {'payee': 'KROGER'}):
+        for bad in ({}, {'payees': {}}, {'payees': ['KROGER']}, {'payees': {'NOBODY': food}}, {'payees': {'KROGER': 'other'}}, {'payees': {'KROGER': None}},
+                    {'payees': {'KROGER': food, 'STREAMBOX': 'category:'}}):
             self.assertEqual(self.post('/api/bank/payee', bad)[0], 400)
-        self.assertEqual(self.post('/api/bank/payee', {'payee': 'KROGER', 'to': food})[0], 200)
+        self.assertEqual(self.post('/api/bank/payee', {'payees': {'KROGER': food}})[0], 200)
         self.assertEqual({row['id']: row['to'] for row in spending()['payees']}, {'KROGER': food, 'STREAMBOX': ''})
         view = self.request('GET', '/api/view?cash=1')[1]
         (occurrence, seen), = view['payments']['occurrences'].items()
@@ -506,11 +507,25 @@ class BankServerTest(ServerTest):
         self.assertEqual(self.post('/api/bank/dismiss', {'id': notice['id'], 'ref': 'x'})[0], 400)
         self.assertEqual(self.post('/api/bank/dismiss', {'id': notice['id'], 'ref': notice['ref']})[0], 200)
         self.assertEqual(spending()['notices'], [])
-        self.assertEqual(self.post('/api/bank/payee', {'payee': 'KROGER', 'to': ''})[0], 200)
+        self.assertEqual(self.post('/api/bank/payee', {'payees': {'KROGER': ''}})[0], 200)
         self.assertEqual(self.server.bank.sorting(), {})
-        self.server.bank.sort_payee('KROGER', food)
+        self.server.bank.sort_payees({'KROGER': food})
+        self.assertEqual(self.post('/api/bank/payee', {'payees': {'KROGER': 'category:Dining', 'STREAMBOX': 'category:Movie night'}})[0], 200)
+        self.assertIn('Movie night', spending()['categories'])
+        kroger = lambda: next(row for row in spending()['payees'] if row['id'] == 'KROGER')
+        ref = kroger()['purchases'][0]['ref']
+        for bad in ({'ref': 'x', 'to': food}, {'ref': ref}, {'ref': ref, 'to': 'other'}, {'ref': [ref], 'to': food}):
+            self.assertEqual(self.post('/api/bank/purchase', bad)[0], 400)
+        self.assertEqual(self.post('/api/bank/purchase', {'ref': ref, 'to': food})[0], 200)
+        self.assertEqual([(row['to'], row['own']) for row in kroger()['purchases']], [(food, food)])
+        self.assertEqual(self.post('/api/bank/purchase', {'ref': ref, 'to': ''})[0], 200)
+        self.assertEqual([(row['to'], row['own']) for row in kroger()['purchases']], [('category:Dining', '')])
+        self.server.bank.sort_purchase(ref, food, '2020-01-01')
+        self.server.bank.fetch(ZONE)
+        self.assertEqual(self.server.bank.exceptions(), {}, 'A purchase takes its category with it when it gets too old.')
+        self.server.bank.sort_purchase(ref, food, today.isoformat())
         self.server.bank.disconnect()
-        self.assertEqual(self.server.bank.sorting(), {})
+        self.assertEqual((self.server.bank.sorting(), self.server.bank.exceptions()), ({}, {}))
 
     def test_an_extra_deposit_is_offered_counted_and_dismissed(self):
         today = datetime.now(ZONE).date()

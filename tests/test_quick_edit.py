@@ -66,10 +66,10 @@ class QuickEditTest(TestCase):
         edit(value, 'debt', 'debt', 'minimum', 5500)
         self.assertEqual((value['bills'][0]['minimum'], value['debts'][0]['minimum']), (5500, None))
 
-    def test_editing_a_linked_debt_keeps_its_minimum_and_balance(self):
+    def test_a_linked_debt_and_its_bill_share_one_regular_payment(self):
         value = state()
         edit(value, 'debt', 'debt', 'regular', 12000)
-        self.assertEqual(value['bills'], state()['bills'])
+        self.assertEqual((value['bills'][0]['typical'], value['bills'][0]['minimum'], value['debts'][0]['regular']), (12000, 4000, None))
         self.assertEqual(value['debts'][0]['history'], state()['debts'][0]['history'])
 
     def test_a_new_rate_needs_confirming_again(self):

@@ -5,7 +5,7 @@ from unittest import TestCase
 
 from fincom.backup import make_backup, read_backup
 from fincom.data import empty, mutate
-from fincom.planning import dashboard, latest_balance, payoff_accounts, schedule, strategy_export
+from fincom.planning import dashboard, latest_balance, payoff_accounts, regular_payment, schedule, strategy_export
 
 
 TODAY = date(2026, 12, 17)
@@ -44,7 +44,8 @@ class ConsolidationTest(TestCase):
         first, partial, untouched, loan = state['debts']
         self.assertEqual([latest_balance(d)['amount'] for d in state['debts']], [0, 80000, 190000, 600000])
         self.assertEqual(first['history'][0]['amount'], 350000)
-        self.assertEqual([d['regular'] for d in (first, partial, untouched)], [0, 9500, 8500])
+        bills = {bill['id']: bill for bill in state['bills']}
+        self.assertEqual([regular_payment(d, bills) for d in (first, partial, untouched)], [0, 9500, 8500])
         self.assertTrue(first['active'])
         self.assertEqual([b['minimum'] for b in state['bills']], [0, 4000, 4000, 14820])
         self.assertEqual(loan['bill_id'], state['bills'][-1]['id'])

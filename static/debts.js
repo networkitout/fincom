@@ -19,7 +19,7 @@ addTable('debts', {
   },
   sorts: {
     debt: row => row.name.toLowerCase(), asOf: row => latest(row).date ?? '', minimum: row => debtMinimum(row) ?? -1,
-    regular: row => row.regular ?? -1, apr: row => row.apr ?? -1, balance: row => latest(row).amount ?? -Infinity,
+    regular: row => debtRegular(row) ?? -1, apr: row => row.apr ?? -1, balance: row => latest(row).amount ?? -Infinity,
     promos: row => openPromos(row).length,
   },
 });
@@ -47,7 +47,8 @@ editors.debt = {
     minimum: {label: 'minimum', type: 'money'}, regular: {label: 'regular payment', type: 'money'}, apr: {label: 'APR', type: 'rate'},
   },
   find: id => getDebt(id),
-  value: (row, field) => field === 'balance' ? latest(row).amount : field === 'minimum' ? debtMinimum(row) : row[field],
+  value: (row, field) => field === 'balance' ? latest(row).amount : field === 'minimum' ? debtMinimum(row) :
+    field === 'regular' ? debtRegular(row) : row[field],
   save: (row, field, value, control) => field === 'balance' ? saveBalance(row, value, control) :
     queueRowAction(control, 'quick-edit', {kind: 'debt', id: row.id, field, value},
       `${row.name} ${editors.debt.fields[field].label} saved.${field === 'apr' && value != null ? ' Confirm it against your statement.' : ''}`),
@@ -65,6 +66,8 @@ editors.promo = {
 };
 
 const debtMinimum = debt => debt.bill_id ? getBill(debt.bill_id)?.minimum ?? null : debt.minimum;
+// A linked debt's regular payment is its bill's planned amount.
+const debtRegular = debt => debt.bill_id ? getBill(debt.bill_id)?.typical ?? null : debt.regular;
 const openPromos = debt => debt.promos.filter(promo => promo.status !== 'closed');
 const allPromos = () => view.state.debts.flatMap(debt =>
   debt.promos.map(promo => ({...promo, name: promo.label, debt: debt.name, debt_id: debt.id})));
@@ -101,11 +104,42 @@ function debtPage() {
           detail: oldest ? `Oldest from ${dateLabel(oldest)}` : '', value: current, max: active.length, label: 'Balances current',
           controls: recordDateField('balance', 'Balances as of', 'Date to record on balances you save') + columnMenu('debts'),
         })}
+        ${balanceFlags()}
+        ${regularChoices(active)}
         ${dataTable('debts', groups[debtFilter], debtRow, debtFilter === 'update' ? 'Every balance is current.' : 'No debts match this view.')}
       </section>
       ${transferHistory()}
       ${promoPanel(debt.promos)}
     </div>`;
+}
+
+// Cards that owe money while nothing is planned toward them. Also on Overview, because it's a shortfall nobody has counted.
+function balanceFlags() {
+  return view.dashboard.unplanned.map(({id, item, name, owed, due}) => `<div class="budget-line">
+    <span>${h(name)}: ${money(owed)} owed, nothing planned</span><span>
+      ${button('Plan a payoff', 'payoff', {id, style: 'link small', title: `Plan a payoff for ${name}`, disabled: quickPending.has(item)})}
+      ${button('Nothing due', 'payoff-none', {id, style: 'link small', disabled: quickPending.has(item),
+        title: `Nothing is due on ${name}. Hides this until ${dateLabel(due)}.`})}</span></div>`).join('');
+}
+
+function payoffDialog(id) {
+  const flag = view.dashboard.unplanned.find(row => row.id === id);
+  if (!flag) return;
+  openDialog(`Plan a payoff for ${flag.name}`, form('payoff', `<p class="subtext">You owed ${money(flag.owed)} on ${dateLabel(flag.as_of)}.
+      The payoff counts in the pay period of the date you choose, and becomes this card’s planned payment there.</p>
+    <div class="form-grid">${moneyField('Amount to pay', 'amount', flag.owed, {min: '.01', required: true})}
+      ${dateField('Pay on', 'date', '', {min: view.today, required: true})}</div>`, 'Plan payoff', id));
+}
+
+// Older workspaces kept a regular payment on the debt and another on its bill. The person picks which one is right.
+function regularChoices(debts) {
+  return debts.filter(debt => debt.bill_id && debt.regular != null && debt.regular !== debtRegular(debt)).map(debt => {
+    const choice = value => value == null ? '' : `<button type="button" class="button link small" data-command="regular-choice" data-id="${h(debt.id)}"
+      data-amount="${value}" data-key="${h(`regular:${debt.id}:${value}`)}" aria-label="${h(`Use ${money(value)} for ${debt.name}`)}"${
+      quickPending.has(debt.id) ? ' disabled' : ''}>Use ${money(value)}</button>`;
+    return `<div class="budget-line"><span>${h(debt.name)}: regular payment is ${money(debt.regular)} here and ${money(debtRegular(debt))} on its bill</span>
+      <span>${choice(debt.regular)} ${choice(debtRegular(debt))}</span></div>`;
+  }).join('');
 }
 
 function debtRow(row) {
@@ -121,7 +155,7 @@ function debtRow(row) {
       balance: () => row.active ? edit('balance', point.amount == null ? null : money(point.amount)) : balanceLabel(point.amount),
       asOf: () => point.date ? dateLabel(point.date) + (row.active && !balanceCurrent(row) ? '<div class="meta">Needs update</div>' : '') : '—',
       minimum: () => edit('minimum', money(debtMinimum(row))),
-      regular: () => edit('regular', money(row.regular)),
+      regular: () => edit('regular', money(debtRegular(row))),
       apr: () => edit('apr', apr(row.apr)) + confirm,
       promos: () => String(openPromos(row).length || '—'),
       details: () => button('Details', 'debt', {id: row.id, style: 'small', title: `Open ${row.name} details`}),
@@ -203,7 +237,19 @@ function promoRow(row, alerting) {
 }
 
 document.addEventListener('click', event => {
-  const control = event.target.closest('[data-command="confirm-apr"]');
+  const control = event.target.closest('[data-command]');
   const row = control && getDebt(control.dataset.id);
-  if (row) queueRowAction(control, 'quick-edit', {kind: 'debt', id: row.id, field: 'apr_verified', value: true}, `${row.name} APR confirmed.`);
+  if (!row) return;
+  const {command} = control.dataset;
+  if (command === 'payoff') payoffDialog(row.id);
+  if (command === 'payoff-none') {
+    const {item, due} = view.dashboard.unplanned.find(flag => flag.id === row.id);
+    queueRowAction(control, 'quick-item', {id: item, operation: 'skip'}, `${row.name}: nothing due ${dateLabel(due)}.`);
+  }
+  if (command === 'regular-choice') {
+    const value = Number(control.dataset.amount);
+    queueRowAction(control, 'quick-edit', {kind: 'debt', id: row.id, field: 'regular', value},
+      `${row.name} is ${money(value)} on the debt, its bill, and upcoming payments.`);
+  }
+  if (command === 'confirm-apr') queueRowAction(control, 'quick-edit', {kind: 'debt', id: row.id, field: 'apr_verified', value: true}, `${row.name} APR confirmed.`);
 });

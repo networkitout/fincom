@@ -6,6 +6,7 @@ const views = [
   ['debt', 'Debt tracker', 'card'],
   ['payoff', 'Payoff plan', 'target'],
   ['future-income', 'Future income', 'income'],
+  ['spending', 'Spending', 'tag'],
   ['insights', 'Insights', 'chart'],
   ['settings', 'Settings', 'settings'],
 ];
@@ -14,6 +15,7 @@ const icons = {
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   list: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6m-6 4h6m-6 4h4"/>',
   card: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18m-14 5h4"/>',
+  tag: '<path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9zM7.5 7.5h.01"/>',
   chart: '<path d="M4 4v16h16M8 16l4-5 3 2 5-6"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.4 1.2 1.4-2 2-1.4-1.2-.4-.1-1.7.7-.3.4-.2 1.9h-3l-.2-1.9-.3-.4-1.7-.7-.4.1-1.4 1.2-2-2 1.2-1.4.1-.4-.7-1.7-.4-.3-1.9-.2v-3l1.9-.2.4-.3.7-1.7-.1-.4-1.2-1.4 2-2 1.4 1.2.4.1 1.7-.7.3-.4.2-1.9h3l.2 1.9.3.4 1.7.7.4-.1 1.4-1.2 2 2-1.2 1.4-.1.4.7 1.7.4.3 1.9.2v3l-1.9.2-.4.3z" transform="translate(-.5,1) scale(.94)"/>',
   calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18m-13 5h2m4 0h2"/>',
@@ -251,6 +253,7 @@ function overview() {
             .map(([key, title]) => filterButton(`${title} ${counts[key]}`, 'filter', key, filter)).join('')}
             ${period.index !== dashboard.upcoming_index ? button('Upcoming payday', 'period', {id: dashboard.upcoming_index, style: 'link small'}) : ''}</div>`)}
         ${payBar(ownItems)}
+        ${balanceFlags()}
         ${bankElsewhere()}
         ${noticeLine()}
         ${counts.expenses ? `<div class="budget-line"><span>Recurring expenses</span>
@@ -450,7 +453,6 @@ function insightsPage() {
   const expenseTotal = forecast.expense_outflow.reduce((sum, value) => sum + value, 0);
   return heading('Insights', 'Review uneven pay periods and prepare your next debt payoff plan.',
     button('Export strategy data', 'export', {symbol: 'download', style: 'primary'})) +
-    spendingPanels() +
     `<section class="panel forecast-panel section">
       ${panelHead('Recurring expense forecast', 'Spending set aside in the next 16 paychecks.')}
       <div class="panel-body stack">
@@ -762,7 +764,7 @@ function draw() {
   const working = workPages.includes(page);
   const restoreFocus = working ? keepFocus() : null;
   const renderPage = {overview, bills: billsPage, debt: debtPage, 'future-income': futureIncomePage,
-    insights: insightsPage, settings: settingsPage, payoff: payoffPage}[page];
+    spending: spendingPage, insights: insightsPage, settings: settingsPage, payoff: payoffPage}[page];
   main.innerHTML = renderPage();
   if (page === 'payoff') drawPayoffChart();
   if (working) finishDraw(restoreFocus);
@@ -793,6 +795,7 @@ async function load() {
     if (payoffIncome && payoffIncomeRepeat) query.set('payoff_income_repeat', '1');
   }
   if (page === 'overview') query.set('cash', '1');
+  if (page === 'spending') query.set('spending', '1');
   if (page === 'insights') query.set('insights', '1');
   if (page === 'future-income') query.set('future_income', '1');
   try {
@@ -964,13 +967,13 @@ function debtDialog(id) {
     ${accountBalanceFields('Statement balance', balance.amount, balance.date)}
     ${moneyField('Standard APR (%)', 'apr', row.apr, {max: 1000})}
     ${moneyField('Statement minimum', 'minimum', row.bill_id ? getBill(row.bill_id)?.minimum : row.minimum)}
-    ${moneyField('Regular payment', 'regular', row.regular)}
+    ${moneyField('Regular payment', 'regular', debtRegular(row))}
     ${field('Payment cadence', 'cadence', row.cadence, {required: true})}
   </div>
   ${checkbox('Standard APR verified against my statement', 'apr_verified', row.apr_verified)}
   ${checkbox('Active debt account', 'active', row.active)}
   ${memo(row.notes)}
-  <p class="subtext">A linked bill uses the statement minimum in its paycheck schedule.</p>
+  <p class="subtext">A linked bill shares this minimum and regular payment, so changing them here changes the bill and its upcoming payments.</p>
   ${row.bill_id ? button('Edit linked bill', 'bill', {id: row.bill_id, style: 'link small'}) : ''}`, id ? 'Save debt' : 'Add debt', id) + detail);
 }
 
@@ -1404,6 +1407,8 @@ const messages = {
   'budget-offer': 'Budget choice saved.',
   deposit: 'Extra deposits updated.',
   'payment-cleared': 'Payment marked cleared.',
+  payoff: 'Payoff planned.',
+  'match-bill': 'Payment amounts updated.',
   'promo-alert': 'Promo alert changed.',
   'quick-edit': 'Details updated.',
   consolidate: 'Consolidation recorded. Card payments are under Other funding.',
@@ -1523,6 +1528,7 @@ dialog.addEventListener('change', event => {
   const control = event.target;
   if (control.name === 'bill_id' && control.value) {
     control.form.elements.minimum.value = numberValue(getBill(control.value)?.minimum);
+    if (control.form.elements.regular) control.form.elements.regular.value = numberValue(getBill(control.value)?.typical);
   }
   if (control.name === 'frequency') showFrequency(control.form);
   if (control.name === 'kind' && control.form.dataset.form === 'income-source') showIncomeKind(control.form);

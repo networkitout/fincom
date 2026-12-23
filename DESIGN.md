@@ -1,6 +1,6 @@
 # FinCom design system
 
-Read this before changing anything people see. Overview, the Bill directory, the Debt tracker, and **Everyday spending** on Insights follow it today. New pages and changes to older ones should too.
+Read this before changing anything people see. Overview, the Bill directory, the Debt tracker, and Spending follow it today. New pages and changes to older ones should too.
 
 The code is the source of truth for how things work, and this file is the source of truth for how they should look and behave:
 
@@ -139,16 +139,37 @@ When the bank shows something about a row, put one `.bank-match` note under the 
 
 ### Sorting
 
-When the person sorts many records once, as with payees on Insights, use a working table with one click-to-edit `choice`.
+When the person sorts many records once, as with payees on Spending, use a working table with one click-to-edit `choice`.
 
 - Start on a **To sort** filter with the largest amounts first, and show 12 rows with **Show all** below them.
 - A sorted row leaves the list, and focus moves to the row that takes its place.
 - Show "Not sorted" as plain text. It's a choice and not a gap, so it isn't an amber **Add**.
+- When FinCom recognizes a record, put one `link small` button under "Not sorted" that names the answer, such as **Use Dining**. One `.budget-line` above the table accepts them all. A suggestion never saves itself or counts in a total.
+- An exception to a sorted record, such as one purchase, is changed in the record's dialog. Its first choice is **Same as payee**.
 - What sorting makes possible, such as an average, goes above the table in a `.budget-line` with its one action.
+
+### Totals by category
+
+`categoryPanel()` on Spending answers "how much, on what, from where". The dates are filter pills in the panel heading, and the account is a labeled choice in the status bar. Both apply to the whole table. The status bar gives the total and how much of it isn't sorted.
+
+- Largest first, with **Not sorted** always last and muted. Its button is **Sort**, which goes to the payees.
+- A budget is scaled to the dates shown, with "over" in amber or "left" below it. Past dates say "under". Show no budget when only one account is chosen, because the rest of the spending is hidden.
+- Say what is left out of a total and why, in the panel note.
+
+### One value in two places
+
+When two records share a value, such as a debt and its bill, show the same value in both and save it once. Never keep two copies that can drift.
+
+- If older data already disagrees, FinCom doesn't choose. A `.budget-line` names both values, with a **Use $…** link for each.
+- If one saved payment differs from its bill, `billAmountsNote()` puts a `.budget-offer` under the amount box: what the bill says, **Use $…**, and **Keep $…**.
+
+### Balances with nothing planned
+
+`balanceFlags()` shows a `.budget-line` on Overview and the Debt tracker for a card that owes money with nothing planned: "Card: $… owed, nothing planned". It states the fact and doesn't call it a mistake, because nothing may be due. It always offers both answers, **Plan a payoff** and **Nothing due**.
 
 ### Surprises
 
-Something FinCom noticed that no row on the page stands for goes in the **Surprises** panel on Insights, as an `.insight` card. The heading says what happened, with the amount. The line below gives the evidence: the amounts, the dates, and the account. It has at most one action and a way to dismiss it for good. Overview only says how many there are, in a `.budget-line` with a link. Show nothing that is only a guess, because a false alarm makes people ignore the next one.
+Something FinCom noticed that no row on the page stands for goes in the **Surprises** panel on Spending, as an `.insight` card. The heading says what happened, with the amount. The line below gives the evidence: the amounts, the dates, and the account. It has at most one action and a way to dismiss it for good. Overview only says how many there are, in a `.budget-line` with a link. Show nothing that is only a guess, because a false alarm makes people ignore the next one.
 
 ### Cash until payday
 
@@ -256,5 +277,5 @@ Numbers that line up use `.money`, which makes digits the same width.
 
 ## Not yet converted
 
-- Future income, Payoff plan, Settings, and the rest of Insights still use `gridTable()` and edit in dialogs.
+- Future income, Payoff plan, Settings, and Insights still use `gridTable()` and edit in dialogs.
 - Some older styles have literal colors and sizes. Replace them with tokens when you change those rules, and lower `OLD_LITERAL_COLORS` in the test.

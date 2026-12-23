@@ -41,6 +41,11 @@ def estimate(bill):
     return max(known, default=None)
 
 
+def regular_payment(debt, bills):
+    """A linked debt's regular payment is its bill's planned amount."""
+    return bills[debt['bill_id']]['typical'] if debt['bill_id'] in bills else debt['regular']
+
+
 def recurrence(bill, start, end, due_day=None):
     start = max(start, date.fromisoformat(bill['starts_on']))
     if start >= end:
@@ -246,6 +251,43 @@ def decorate(row, today):
             'can_verify': can_verify}
 
 
+NEXT_DUE_DAYS = 62      # far enough ahead to reach the next monthly due date
+
+
+def unplanned_balances(state, today):
+    """Debts that owe money while nothing is planned toward them, such as a card that was paid off and used again."""
+    start = payday(state['settings'], period_index(state['settings'], today))
+    rows = [decorate(row, today) for row in schedule(state, start, today + timedelta(days=NEXT_DUE_DAYS)) if row['bill_id']]
+    found = []
+    for debt in state['debts']:
+        balance = latest_balance(debt)
+        if not debt['active'] or debt['scope'] != 'paycheck' or not debt['bill_id'] or not balance.get('amount'):
+            continue
+        paid = sum(payment['amount'] for item in state['items'] if item['bill_id'] == debt['bill_id']
+                   for payment in item['payments'] if payment['date'] >= balance['date'])
+        owed = balance['amount'] - paid
+        waiting = [row for row in rows if row['bill_id'] == debt['bill_id'] and not row['payments'] and not row.get('plan_removed')]
+        upcoming = [row for row in waiting if (row['due_on'] or row['planned_on']) >= today.isoformat()]
+        if owed <= 0 or not upcoming or upcoming[0]['skipped'] or any(row['remaining'] or row['assumed'] for row in waiting):
+            continue
+        found.append({'id': debt['id'], 'name': debt['name'], 'owed': owed, 'as_of': balance['date'], 'item': upcoming[0]['id'],
+                      'due': upcoming[0]['due_on'] or upcoming[0]['planned_on']})
+    return found
+
+
+def bill_amounts_differ(state, row, today):
+    """The bill's own amounts, when an upcoming payment was saved with others and nobody has said to keep them."""
+    bill = next((bill for bill in state['bills'] if bill['id'] == row['bill_id'] and bill['active']), None)
+    start = payday(state['settings'], period_index(state['settings'], today)).isoformat()
+    if (not bill or row['payments'] or row['settled'] or row['duplicate'] or row.get('own_amounts') or row.get('plan_removed')
+            or row['scheduled_on'] < start):
+        return None
+    planned, minimum = estimate(bill), bill['minimum']
+    if (row['planned'] or 0, row['minimum'] or 0) == (planned or 0, minimum or 0):
+        return None
+    return {'planned': planned, 'minimum': minimum}
+
+
 OFFER_DAYS = 14
 
 
@@ -339,6 +381,7 @@ def dashboard(state, today, index=None):
     periods = [period(state, n, rows, today) for n in range(first, last)]
     for item in periods[1]['items']:
         item['budget_offer'] = budget_offer(state, item, today)
+        item['bill_amounts'] = bill_amounts_differ(state, item, today)
     overdue = []
     for row in rows:
         if row['scope'] == 'paycheck' and row['due_on'] and (
@@ -349,7 +392,7 @@ def dashboard(state, today, index=None):
                 overdue.append(item)
     return {'selected': periods[1], 'periods': [summary(p) for p in periods],
             'upcoming_index': upcoming, 'active_index': active, 'overdue': overdue,
-            'debt': debt_summary(state, today)}
+            'debt': debt_summary(state, today), 'unplanned': unplanned_balances(state, today)}
 
 
 CASH_FRESH_DAYS = 7
@@ -750,7 +793,7 @@ def strategy_export(state, today, aliases=True):
             {'label': debt_alias[debt['id']] if aliases else debt['name'],
              'kind': debt['kind'], 'scope': debt['scope'], 'balance': latest_balance(debt).get('amount'),
              'balance_as_of': latest_balance(debt).get('date'), 'standard_apr': debt['apr'],
-             'apr_verified': debt['apr_verified'], 'regular_payment': debt['regular'],
+             'apr_verified': debt['apr_verified'], 'regular_payment': regular_payment(debt, bills),
              'regular_payment_cadence': debt['cadence'],
              'minimum': bills[debt['bill_id']]['minimum'] if debt['bill_id'] in bills else debt.get('minimum'),
              'due_day': bills[debt['bill_id']]['due_day'] if debt['bill_id'] in bills else None,
@@ -826,7 +869,7 @@ def payoff_accounts(state, today, include_installment=False):
             continue
         minimum = bills[debt['bill_id']]['minimum'] if debt['bill_id'] in bills else debt.get('minimum')
         if debt['kind'] == 'installment' and not minimum:
-            minimum = debt['regular']
+            minimum = regular_payment(debt, bills)
         promos, assigned, open_terms = [], 0, []
         for promo in sorted(debt['promos'], key=lambda promo: promo['expires'] or '9999'):
             if promo['status'] == 'closed':

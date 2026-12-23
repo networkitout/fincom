@@ -127,14 +127,14 @@ def is_check(event):
 
 def settle_recorded(state, matcher):
     """Set aside transactions for payments already in FinCom. Returns what's left, the payments that left the
-    spending account, and the references of transactions that paid a bill."""
-    free, cleared, planned = list(matcher.events), set(), set()
+    spending account, and the bill that each transaction paid: '' for a one-time item, or None for a loan or an unlinked debt."""
+    free, cleared, planned = list(matcher.events), set(), {}
     waiting = []
 
     def take(payment, event):
         free.remove(event)
         if not payment['expense']:
-            planned.update(event['refs'])
+            planned.update(dict.fromkeys(event['refs'], None if payment.get('loan') else payment['bill'] or ''))
         if event['spent']:
             cleared.add(payment['key'])
 
@@ -203,7 +203,7 @@ def review(state, transactions, links, today, synced, dismissed=(), everyday=lam
     cleared   recorded payments that have left the spending account
     deposits  money that arrived in the spending account
     since     the first day of spending account history, or None without any
-    planned   references of transactions that belong to a bill or a debt, so they aren't everyday spending
+    planned   transactions that belong to a bill or a debt, so they aren't everyday spending: reference to bill id
 
     `everyday` says whether a description belongs to a payee the person sorted into an expense.
     """
@@ -222,7 +222,7 @@ def review(state, transactions, links, today, synced, dismissed=(), everyday=lam
     free = [event for event in free if not (event['spent'] and not event['debt'] and everyday(event['text']))]
     for event in free:
         if event['debt']:
-            planned |= event['refs']
+            planned.update(dict.fromkeys(event['refs'], matcher.debt_bills.get(event['debt'])))
     rows = [decorate(row, today) for row in schedule(state, today - timedelta(days=CHECK_DAYS), today + timedelta(days=EARLY + 1))]
     oldest = (today - timedelta(days=LOOK_BACK)).isoformat()
     rows = [row for row in rows if (row['scheduled_on'] >= oldest or not row['bill_id']) and row['scope'] == 'paycheck' and not row.get('expense') and not row.get('plan_removed')
@@ -245,7 +245,7 @@ def review(state, transactions, links, today, synced, dismissed=(), everyday=lam
             continue
         used.add(number)
         event = free[number]
-        planned |= event['refs']
+        planned.update(dict.fromkeys(event['refs'], row['bill_id'] or ''))
         found[row['id']] = {'ref': min(event['refs']), 'date': min(event['date'], today.isoformat()), 'amount': event['amount'],
                             'text': event['text'], 'spent': event['spent'],
                             'period': period_index(state['settings'], date.fromisoformat(row['scheduled_on']))}
