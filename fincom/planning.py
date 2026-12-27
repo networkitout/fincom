@@ -401,6 +401,21 @@ HISTORY_MARGIN = 7      # a payment logged this soon after the bank's history st
 CARRY_DAYS = 365        # how long an unpaid one-time item keeps counting
 
 
+def waits_since(history, today):
+    """The oldest logged payment worth waiting for, given the first day of bank history."""
+    recent = today - timedelta(days=CLEARING_DAYS)
+    return min(recent, date.fromisoformat(history) + timedelta(days=HISTORY_MARGIN)).isoformat()
+
+
+def left_to_pay(row, found, bought):
+    """What an occurrence has yet to take from the balance, given bill payments and purchases that the bank already shows."""
+    if row.get('expense'):
+        return max(0, row['remaining'] - bought.get(row['id'], {}).get('amount', 0))
+    # The balance already reflects a payment the bank shows, whether or not it's been confirmed.
+    seen = found.get(row['id'], {}).get('amount', 0)
+    return 0 if seen and seen >= (row['remaining_min'] or 0) else max(0, row['remaining'] - seen)
+
+
 def cash_outlook(state, today, bank=None):
     """What the spending account should hold when the next paycheck arrives, or None without a balance.
 
@@ -423,22 +438,16 @@ def cash_outlook(state, today, bank=None):
     carried = [decorate(row, today) for row in schedule({**state, 'bills': [], 'consolidations': []}, start - timedelta(days=CARRY_DAYS), start)
                if row['bill_id'] is None and row['scope'] == 'paycheck']
 
-    def left_to_pay(row):
-        if row.get('expense'):
-            return max(0, row['remaining'] - bought.get(row['id'], {}).get('amount', 0))
-        # The balance already reflects a payment the bank shows, whether or not it's been confirmed.
-        seen = found.get(row['id'], {}).get('amount', 0)
-        return 0 if seen and seen >= (row['remaining_min'] or 0) else max(0, row['remaining'] - seen)
-
+    left = lambda row: left_to_pay(row, found, bought)
     current = [row for row in rows if row['scheduled_on'] >= start.isoformat()]
-    earlier = [row for row in rows if row['scheduled_on'] < start.isoformat() and row['bill_id'] and row['remaining_min'] and left_to_pay(row)]
-    carried = [row for row in carried if left_to_pay(row)]
-    unpaid = [amount for amount in map(left_to_pay, current + carried) if amount]
+    earlier = [row for row in rows if row['scheduled_on'] < start.isoformat() and row['bill_id'] and row['remaining_min'] and left(row)]
+    carried = [row for row in carried if left(row)]
+    unpaid = [amount for amount in map(left, current + carried) if amount]
     recent = (today - timedelta(days=CLEARING_DAYS)).isoformat()
 
     # A payment someone logged counts until the bank shows it, however long that takes, as with a check that hasn't been
     # cashed. An assumed autopay draft gets a few days, and then its row asks what happened.
-    since = min(recent, (date.fromisoformat(bank['since']) + timedelta(days=HISTORY_MARGIN)).isoformat()) if bank else as_of
+    since = waits_since(bank['since'], today) if bank else as_of
 
     def in_flight(when, seen, expense=False, oldest=since):
         # Everyday spending is often logged as one total, which the bank never shows as one transaction.
@@ -457,22 +466,25 @@ def cash_outlook(state, today, bank=None):
     if bank:
         arrived = any(row['amount'] * 2 >= income and row['date'] >= (start - timedelta(days=3)).isoformat()
                       for row in bank['deposits'])
-        waiting = not arrived and today - start <= timedelta(days=2)
+        # Without a sync since payday, the bank can't show whether the paycheck came.
+        covered = max(bank.get('synced') or today, date.fromisoformat(as_of))
+        waiting = not arrived and min(today, covered) - start <= timedelta(days=2)
     else:
         waiting = as_of < start.isoformat()
     deposit = income if waiting else 0
     stale = (today - date.fromisoformat(as_of)).days > CASH_FRESH_DAYS
-    left = None if stale else settings['cash'] + deposit - sum(unpaid) - sum(clearing)
+    remaining = None if stale else settings['cash'] + deposit - sum(unpaid) - sum(clearing)
     return {
         'index': index, 'start': start.isoformat(), 'until': end.isoformat(), 'balance': settings['cash'], 'as_of': as_of,
         'stale': stale, 'deposit': deposit, 'unpaid': sum(unpaid), 'unpaid_count': len(unpaid),
-        'clearing': sum(clearing), 'clearing_count': len(clearing), 'left': left, 'floor': settings['floor'],
-        'uncleared': sorted(({**row, 'late': row['date'] < recent} for row in waiting_for), key=lambda row: row['date']) if bank else [],
-        'carried': [{'id': row['id'], 'name': row['name'], 'amount': left_to_pay(row), 'date': row['scheduled_on'],
+        'budgets_left': sum(left(row) for row in current if row.get('expense')),
+        'clearing': sum(clearing), 'clearing_count': len(clearing), 'left': remaining, 'floor': settings['floor'],
+        'uncleared': sorted(({**row, 'late': row['date'] < recent, 'match': bank['likely'].get(row['payment_id'])} for row in waiting_for), key=lambda row: row['date']) if bank else [],
+        'carried': [{'id': row['id'], 'name': row['name'], 'amount': left(row), 'date': row['scheduled_on'],
                      'period': period_index(settings, date.fromisoformat(row['scheduled_on']))} for row in carried],
         'unknown': sum(row['status'] == 'Amount needed' for row in current),
         'unconfirmed': sum(row['id'] in found for row in current),
-        'earlier': sum(map(left_to_pay, earlier)), 'earlier_count': len(earlier),
+        'earlier': sum(map(left, earlier)), 'earlier_count': len(earlier),
     }
 
 

@@ -164,7 +164,9 @@ class ExpenseTest(TestCase):
     def test_a_payment_for_a_bill_does_not_use_up_an_expense(self):
         water = self.bank.bill('Water', 20, 5000)
         self.bank.paid(water, 5000, '2026-12-20')
-        self.assertEqual(self.row()['amount'], 6000)
+        self.assertEqual(self.row()['amount'], 11000, 'A grocery store with the same amount is still groceries.')
+        self.bank.spent('2026-12-20', 5000, 'WATER AUTHORITY')
+        self.assertEqual(self.row()['amount'], 11000)
 
     def test_spending_past_the_budget_can_still_be_logged(self):
         pay = {'id': f'{self.food}@2026-12-11', 'operation': 'paid', 'amount': 41000, 'date': '2026-12-20'}

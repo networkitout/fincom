@@ -92,6 +92,8 @@ FinCom looks for bill payments in the transactions of your linked spending accou
 
 A match comes from the linked debt that received the payment, the payee's name, or an amount that fits only one bill. Confirming one teaches FinCom what your bank calls that payee, for as long as it keeps the transaction. A payment up to 14 days before the planned date or 15 days after the due date can match. A payment you already logged isn't suggested again.
 
+When a payment you logged hasn't shown up under its own name, FinCom looks for a charge up to 14 days later for the same amount. For a charge that looks like a bill payment, it also looks up to 7 days earlier and allows a difference of 1%, or $1 on amounts of $20 or more. A charge that fits an unpaid bill better goes to that bill. It asks about it in **What hasn't cleared**, because a lender can change its name. **Yes, that's it** clears the payment and, for a recurring bill, teaches FinCom the new name. **No** leaves the payment waiting. Apart from a check, FinCom never clears a bill from an equal amount alone.
+
 An **Autopay** bill that your bank hasn't shown 5 days after its date says **No matching draft at your bank yet**. Choose **It was paid** if it came from another account, or **It didn’t draft** to put it back on your list to pay.
 
 FinCom keeps 90 days of posted transactions, only for the spending account and debts you link, in the same private file as the connection. They aren't in backups, exports, the version history, or the Claude connector. A confirmed payment saves only its amount, its date, and a code that marks the transaction as used. Unlinking an account deletes its transactions. How far back they go depends on the bank.
@@ -102,9 +104,20 @@ The payment window on **Overview** starts from your paycheck. When your bank sho
 
 ### Checks and payments that haven't cleared
 
-**Cash until payday** keeps subtracting a payment you logged until your bank shows it, however long that takes. **What hasn’t cleared** lists them, and opens by itself when one is more than 10 days old. Click **It cleared** if the money left some other way, such as from another account. FinCom recognizes a check for the exact amount for up to 90 days after its date.
+**Cash until payday** keeps subtracting a payment you logged until your bank shows it, however long that takes. **What hasn’t cleared** lists them, and opens by itself when one is more than 10 days old or has a possible match. Click **It cleared** if the money left some other way, such as from another account. FinCom recognizes a check for the exact amount for up to 90 days after its date. A late fee, or a charge for half the payment or less, never clears a payment.
 
 An unpaid one-time item, such as a check you've written but not marked paid, also keeps counting after its pay period ends, until you mark it paid or remove its plan. Payments from before your bank's history starts aren't waited for, and neither is everyday spending.
+
+### Get warned before you run short
+
+When your spending account is heading below zero before one of the next four paydays, **Overview** opens with a warning: how much you'd be short, by when, and what's left just before each payday. It works from the balance, the payments that haven't cleared, your paychecks, and the bills due. A pop-up tells you once about each new shortfall, and again only if it becomes more certain, or grows by at least $100 and a quarter. It waits until you've finished typing and the **Undo** for your last change is gone.
+
+There are two answers side by side, because they aren't equally certain:
+
+- **If you keep to your budgets** counts your bills and recurring expense budgets.
+- **At your usual spending** uses what you spend instead of what you budgeted. FinCom takes the middle of your last 2 to 6 full pay periods, so one big purchase doesn't change it much. In the current pay period it subtracts what you've already spent, apart from a purchase more than twice as large as any in those pay periods. It leaves out bills, transfers, payments to cards and lenders, and payees sorted as **Not spending**. It needs a linked spending account with at least 4 weeks of transactions.
+
+If your bills alone won't fit before a later payday, the warning is about that one, and it also names the one that comes sooner. **What's causing it** shows the sum, and how much you usually spend beyond your budgets. When a logged payment may have cleared under another name, FinCom asks about it before it interrupts you, because that alone can look like a shortfall. Future income and extra deposits that haven't arrived aren't counted.
 
 ### See where your money goes
 

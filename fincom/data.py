@@ -878,7 +878,14 @@ def mutate(state, action, payload, today):
         case 'deposit': change_deposit(state, payload, today)
         case 'payment-cleared':
             # For money that left some other way, so Cash until payday stops waiting for it.
-            find(get_item(state, payload.get('id'))['payments'], payload.get('payment_id'))['cleared'] = True
+            payment = find(get_item(state, payload.get('id'))['payments'], payload.get('payment_id'))
+            if payment.get('bank') or payment.get('cleared'):
+                raise ValueError('That payment already cleared. Reload to see the latest.')
+            if payload.get('bank') is None:
+                payment['cleared'] = True
+            else:
+                # The bank showed it under another name. Keeping the reference teaches FinCom that name.
+                payment['bank'] = bank_reference(state, payload['bank'])
         case 'undo-payment':
             item = get_item(state, payload.get('id'))
             event = find(item['payments'], payload.get('payment_id'))

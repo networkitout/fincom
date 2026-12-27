@@ -5,7 +5,7 @@ payee or for a single purchase. Interest and balance transfers on cards name the
 """
 import re
 
-from .bankmatch import PAID_WORDS, words
+from .bankmatch import FEE, PAID_WORDS, words
 
 IGNORE = 'ignore'           # money that isn't spending, such as a transfer to savings
 CATEGORY = 'category:'
@@ -16,7 +16,6 @@ NAMES = ('Auto', 'Cash', 'Dining', 'Entertainment', 'Fuel', 'Gifts & donations',
 NAME_LIMIT = 40
 
 BALANCE_TRANSFER = re.compile(r'\bBALANCE (TRANSFER|TRF)\b')
-FEE = re.compile(r'\b(INTEREST CHARGED?|FINANCE CHARGE|FEES?)\b')
 TRANSFER = re.compile(r'\b(TRANSFER|XFER)\b')
 
 # Store names and words that say what a purchase was for. The first match wins, so a store's gas station comes before the store.

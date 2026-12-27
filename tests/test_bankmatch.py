@@ -106,6 +106,152 @@ class ClearingTest(TestCase):
         self.assertEqual(self.cash(TODAY)['clearing'], 0)
 
 
+class RenamedPayeeTest(TestCase):
+    """A logged payment that the bank shows under a name FinCom doesn't know."""
+
+    def setUp(self):
+        self.bank = Bank()
+        self.loan = self.bank.bill('Old Lender', 21, 50000)
+        self.bank.paid(self.loan, 50000, '2026-12-16')
+
+    def match(self, **options):
+        row, = [row for row in cash_outlook(self.bank.state, TODAY, self.bank.review(**options))['uncleared'] if row['name'] == 'Old Lender']
+        return row['match'] and (row['match']['amount'], row['match']['text'])
+
+    def test_a_close_amount_is_offered_and_teaches_the_new_name(self):
+        self.assertIsNone(self.match())
+        self.bank.spent('2026-12-21', 49938, 'NEWBRAND 8005550100 PPD')
+        self.assertEqual(self.match(), (49938, 'NEWBRAND 8005550100 PPD'))
+        self.assertEqual(self.bank.cash()['clearing'], 50000)
+        item = self.bank.state['items'][-1]
+        ref = self.bank.review()['likely'][item['payments'][0]['id']]['ref']
+        mutate(self.bank.state, 'payment-cleared', {'id': item['id'], 'payment_id': item['payments'][0]['id'], 'bank': ref}, TODAY)
+        self.assertEqual((self.bank.cash()['clearing'], self.bank.cash()['uncleared']), (0, []))
+        check_workspace(self.bank.state)
+        self.bank.spent('2027-01-21', 49938, 'NEWBRAND 8005550100 PPD')
+        self.assertEqual(self.bank.found(today=date(2027, 1, 22)), {self.loan: (49938, '2027-01-21')})
+
+    def test_an_equal_amount_from_someone_else_never_clears_a_payment(self):
+        self.bank.spent('2026-12-18', 50000, 'CORNER STORE')
+        cash, seen = self.bank.cash(), self.bank.review()
+        self.assertEqual((cash['clearing'], self.match()), (50000, (50000, 'CORNER STORE')))
+        self.assertEqual(seen['planned'], {})
+        ref, item = next(iter(seen['likely'].values()))['ref'], self.bank.state['items'][-1]['id']
+        self.assertIsNone(self.match(dismissed={(ref, item)}))
+        self.assertEqual(self.bank.cash()['clearing'], 50000)
+
+    def test_nothing_is_offered_when_it_could_be_either_of_two(self):
+        self.bank.spent('2026-12-18', 50000, 'CORNER STORE')
+        self.bank.spent('2026-12-19', 50000, 'OTHER STORE')
+        self.assertIsNone(self.match())
+
+    def rent(self, amount=50000, day=22, name='Rent'):
+        return self.bank.bill(name, day, amount)
+
+    def test_saying_it_cleared_keeps_the_charge_from_paying_another_bill(self):
+        self.rent()
+        self.bank.spent('2026-12-18', 50000, 'NEWBRAND PPD')
+        self.assertEqual(self.bank.cash()['left'], 0)
+        item = self.bank.state['items'][-1]
+        mutate(self.bank.state, 'payment-cleared', {'id': item['id'], 'payment_id': item['payments'][0]['id']}, TODAY)
+        self.assertEqual((self.bank.cash()['left'], self.bank.found(), self.bank.review()['likely']), (50000, {}, {}))
+        with self.assertRaisesRegex(ValueError, 'already cleared'):
+            mutate(self.bank.state, 'payment-cleared', {'id': item['id'], 'payment_id': item['payments'][0]['id'], 'bank': '0' * 16}, TODAY)
+
+    def test_an_unpaid_bill_that_fits_better_comes_first(self):
+        power = self.rent(55000, name='City Power')
+        self.bank.spent('2026-12-18', 50000, 'CITY POWER WEB ID: 1')
+        self.assertEqual((self.match(), self.bank.found()), (None, {power: (50000, '2026-12-18')}))
+        rent = self.rent(49938)
+        self.bank.spent('2026-12-20', 49938, 'NEWBRAND PPD')
+        self.assertIsNone(self.match())
+        self.assertEqual(self.bank.found()[rent], (49938, '2026-12-20'))
+
+    def test_a_learned_name_does_not_take_the_other_loans_payment(self):
+        self.bank.bill('Newbrand', 20, 30000)
+        charge = self.bank.spent('2026-12-20', 49938, 'NEWBRAND PPD')
+        item = self.bank.state['items'][-1]
+        mutate(self.bank.state, 'payment-cleared', {'id': item['id'], 'payment_id': item['payments'][0]['id'], 'bank': reference('check', charge['id'])}, TODAY)
+        later = date(2027, 1, 22)
+        self.bank.paid(self.loan, 50000, '2027-01-17', later, month='2027-01')
+        self.bank.spent('2027-01-19', 32000, 'NEWBRAND PPD')
+        seen = self.bank.review(later)
+        self.assertNotIn(self.bank.state['items'][-1]['payments'][0]['id'], seen['cleared'])
+        self.assertEqual([row['amount'] for row in seen['found'].values()], [32000])
+
+    def test_only_payments_that_are_listed_take_a_charge(self):
+        rent = self.rent()
+        self.bank.state['items'][-1]['scope'] = 'external'
+        self.bank.spent('2026-12-18', 50000, 'SOMEONE ELSE')
+        self.assertEqual((self.bank.review()['likely'], self.bank.found()), ({}, {rent: (50000, '2026-12-18')}))
+
+    def test_the_card_that_is_named_in_full_wins_over_one_that_shares_a_word(self):
+        blue, green = self.bank.bill('Sample Blue', 20, 20000), self.bank.bill('Sample Green', 18, 30000)
+        self.bank.paid(green, 30000, '2026-12-16')
+        self.bank.spent('2026-12-16', 30000, 'SAMPLE GREEN PMT')
+        self.bank.spent('2026-12-19', 30000, 'SAMPLE BLUE PMT')
+        self.assertEqual(self.bank.found(), {blue: (30000, '2026-12-19')})
+
+    def test_a_late_fee_is_not_the_payment(self):
+        for amount, text in ((1500, 'OLD LENDER LATE FEE'), (39900, 'OLD LENDER LATE FEE'), (25000, 'OLD LENDER PPD')):
+            self.bank.rows = self.bank.rows[:1]
+            self.bank.spent('2026-12-18', amount, text)
+            self.assertEqual((self.bank.review()['cleared'], self.bank.cash()['clearing']), (set(), 50000), text)
+        self.bank.spent('2026-12-18', 47000, 'OLD LENDER PPD')
+        self.assertEqual(self.bank.cash()['clearing'], 0)
+
+    def test_a_payee_can_have_fees_in_its_name(self):
+        home = self.bank.bill('Oakwood HOA', 20, 31000)
+        self.bank.spent('2026-12-20', 30000, 'OAKWOOD HOA FEES')
+        self.assertEqual(self.bank.found(), {home: (30000, '2026-12-20')})
+        self.bank.paid(home, 31000, '2026-12-20')
+        self.assertEqual(self.bank.cash()['clearing'], 50000, 'Only the lender is still waiting.')
+
+    def test_a_late_fee_does_not_pay_the_next_bill(self):
+        self.bank.rent = self.bank.bill('City Power', 24, 9000)
+        self.bank.spent('2026-12-18', 2500, 'CITY POWER LATE FEE')
+        self.assertEqual(self.bank.found(), {})
+        self.bank.spent('2026-12-20', 9300, 'CITY POWER W CONVENIENCE FEE')
+        self.assertEqual(self.bank.found(), {self.bank.rent: (9300, '2026-12-20')})
+
+    def test_equal_parts_of_one_bill_are_matched_in_date_order(self):
+        item = self.bank.state['items'][-1]
+        first = item['payments'][0]
+        first.update(amount=25000, date='2026-12-11')
+        item['payments'].append({**first, 'id': 't2', 'date': '2026-12-18'})
+        for day in ('2026-12-19', '2026-12-12'):
+            self.bank.spent(day, 25000, 'NEWBRAND PPD')
+        likely = self.bank.review()['likely']
+        self.assertEqual([likely[key]['date'] for key in (first['id'], 't2')], ['2026-12-12', '2026-12-19'])
+
+    def test_a_bill_payment_can_come_a_few_days_before_the_logged_date(self):
+        self.bank.spent('2026-12-10', 50000, 'NEWBRAND PPD')
+        self.assertEqual(self.match(), (50000, 'NEWBRAND PPD'))
+
+    def test_a_bill_payment_comes_before_a_store_purchase(self):
+        self.bank.spent('2026-12-18', 50000, 'CORNER STORE')
+        self.bank.spent('2026-12-19', 50000, 'NEWBRAND US CREDITCARD WEB ID: 1')
+        self.assertEqual(self.match(), (50000, 'NEWBRAND US CREDITCARD WEB ID: 1'))
+
+    def test_a_store_purchase_for_a_slightly_different_amount_is_not_offered(self):
+        self.bank.spent('2026-12-18', 49938, 'CORNER STORE')
+        self.assertIsNone(self.match())
+
+    def test_an_amount_or_date_that_is_far_off_is_not_offered(self):
+        for day, amount in (('2026-12-18', 49000), ('2026-12-10', 50000)):
+            self.bank.spent(day, amount, 'CORNER STORE')
+        self.assertIsNone(self.match())
+
+    def test_two_loans_from_one_lender_are_told_apart_by_amount(self):
+        other = self.bank.bill('Newbrand', 20, 30000)
+        self.bank.spent('2026-12-19', 30000, 'NEWBRAND 8005550100 PPD')
+        self.assertIsNone(self.match())
+        self.assertEqual(self.bank.found(), {other: (30000, '2026-12-19')})
+        self.bank.spent('2026-12-20', 49938, 'NEWBRAND 8005550100 PPD')
+        self.assertEqual(self.match(), (49938, 'NEWBRAND 8005550100 PPD'))
+        self.assertEqual(self.bank.found(), {other: (30000, '2026-12-19')})
+
+
 class FindTest(TestCase):
     def setUp(self):
         self.bank = Bank()

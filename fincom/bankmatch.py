@@ -8,7 +8,7 @@ from collections import Counter
 from datetime import date, timedelta
 from hashlib import sha256
 
-from .planning import decorate, period_index, schedule
+from .planning import decorate, period_index, schedule, waits_since
 
 LOOK_BACK = 45      # days of bills to look at
 EARLY, LATE = 14, 15    # days before its payment date and after its due date that a payment still belongs to a bill
@@ -16,6 +16,7 @@ AMOUNT_ONLY = 7     # days either side when nothing but the amount matches
 PAIR_DAYS = 5       # days between money leaving the spending account and reaching a card
 DRAFT_GRACE = 5     # days to wait before saying an autopay draft hasn't shown up
 CHECK_DAYS = 90     # a check, or a payment that happens once, can take this long to clear
+LIKELY_DAYS = 14    # days after someone logs a payment that an unfamiliar charge could still be it
 SAME_TEXT = .6      # how much of a confirmed payment's description must come back to be the same payee
 
 # Words that say how money moved rather than who was paid.
@@ -24,6 +25,11 @@ NOISE = set('''ACCOUNT ACH AND AUTO AUTOPAY BANK BILL BILLPAY CARD CHECK CHECKIN
     SERVICES THANK THE TRANSFER VISA WEB WITHDRAWAL WWW YOU YOUR'''.split())
 CHECK = re.compile(r'\bCHECK\b *(#|NO\.?|NUMBER)? *\d')
 PAID_WORDS = re.compile(r'\b(PAYMENTS?|PYMT|PMTS?|AUTOPAY|THANK YOU|EPAY|BILL ?PAY)\b')
+
+FEE = re.compile(r'\b(INTEREST CHARGED?|FINANCE CHARGE|FEES?)\b')
+
+# How banks describe money sent to a lender or a card, rather than spent in a store.
+BILL_LIKE = re.compile(r'\b(ACH|PPD|CCD|WEB ID|CREDIT ?CARD|LOAN|LENDING|BANK)\b')
 
 
 def reference(account, transaction):
@@ -46,6 +52,21 @@ def days_apart(first, second):
 
 def bill_amounts(row):
     return {row.get(key) for key in ('planned', 'minimum', 'typical', 'remaining')} - {None, 0}
+
+
+def near(amount, other):
+    """Within 1%, or within $1 for amounts of $20 or more, as when someone logs $500 for a draft of $499.38."""
+    return abs(amount - other) <= max(other // 100, min(100, other // 20))
+
+
+def is_part(event, amount):
+    """Whether a charge is only a part of that amount, or a late fee, so it can't be the payment itself."""
+    return event['amount'] * 2 <= amount or is_fee(event, amount)
+
+
+def is_fee(event, amount):
+    """A payee can have FEES in its name, as an HOA might, so a charge close to the amount is still the payment."""
+    return event['amount'] * 10 < amount * 9 and bool(FEE.search(event['text'].upper()))
 
 
 def payments_seen(state, transactions, links):
@@ -88,6 +109,7 @@ class Matcher:
             if debt['bill_id'] in self.names:
                 self.names[debt['bill_id']] |= words(debt['name'])
         self.active = [bill['id'] for bill in state['bills'] if bill['active']]
+        self.amounts = {bill['id']: bill_amounts(bill) for bill in state['bills']}
         self.learned = {}
         self.events = events
 
@@ -110,11 +132,25 @@ class Matcher:
         """Whether the bank's text points at some bill, so an equal amount shouldn't give it to a different one."""
         return bool(event['debt']) or any(self.strength(event, bill, '') > 0 for bill in self.active)
 
+    def rivals(self, event, bill):
+        """Other bills whose names fit the bank's text at least as well. A learned name counts the same as a full match."""
+        own = min(1, self.strength(event, bill, '')) if bill else 0
+        return [other for other in self.active if other != bill and min(1, self.strength(event, other, '')) >= max(own, .01)]
+
+    def fits_another(self, event, bill):
+        """Whether a different bill has both the payee and the amount, as with two loans from one lender."""
+        return any(near(event['amount'], amount) for other in self.rivals(event, bill) for amount in self.amounts[other])
+
+    def closer_to_another(self, event, payment):
+        """Whether the amount is nearer to what a different bill with that payee usually costs."""
+        gap = abs(event['amount'] - payment['amount'])
+        return any(abs(event['amount'] - amount) < gap for other in self.rivals(event, payment['bill']) for amount in self.amounts[other])
+
 
 def recorded_payments(state):
     for item in state['items']:
         for payment in item['payments']:
-            yield {'key': payment['id'], 'bill': item['bill_id'], 'name': item['name'], 'expense': bool(item.get('expense')), **payment}
+            yield {'key': payment['id'], 'item': item['id'], 'scope': item['scope'], 'bill': item['bill_id'], 'name': item['name'], 'expense': bool(item.get('expense')), **payment}
     for entry in state.get('consolidations', []):
         for index, payment in enumerate(entry['payments']):
             yield {'key': f"{entry['id']}-{index}", 'bill': None, 'name': payment['name'], 'date': entry['date'],
@@ -126,8 +162,9 @@ def is_check(event):
 
 
 def settle_recorded(state, matcher):
-    """Set aside transactions for payments already in FinCom. Returns what's left, the payments that left the
-    spending account, and the bill that each transaction paid: '' for a one-time item, or None for a loan or an unlinked debt."""
+    """Set aside transactions for payments already in FinCom. Returns what's left, the payments that left the spending
+    account, the bill that each transaction paid ('' for a one-time item, or None for a loan or an unlinked debt), and the
+    payments the bank hasn't shown."""
     free, cleared, planned = list(matcher.events), set(), {}
     waiting = []
 
@@ -156,18 +193,69 @@ def settle_recorded(state, matcher):
         strength = matcher.strength(event, payment['bill'], payment['name'])
         slow = same_amount and 0 <= after <= CHECK_DAYS
         if same_payee:
+            if not same_amount and (is_part(event, payment['amount']) or matcher.closer_to_another(event, payment)):
+                return False
             return strength > 0 and (apart <= (12 if same_amount else 7) or slow and not payment['bill'])
-        return strength == 0 and (apart <= 7 or slow and is_check(event)) and not matcher.named(event)
+        # A check never names its payee. Any other charge for the same amount could be a coincidence, so likely_matches() asks.
+        return strength == 0 and (payment['expense'] and apart <= 7 or is_check(event) and (apart <= 7 or slow)) and not matcher.named(event)
 
     # The surest pairs go first, so a looser one can't take their transaction.
     for same_amount, same_payee in ((True, True), (True, False), (False, True)):
         for payment in list(waiting):
-            near = [event for event in free if fits(payment, event, same_amount, same_payee)]
-            if near:
-                take(payment, min(near, key=lambda event: abs(days_apart(event['date'], payment['date']))))
+            fitting = [event for event in free if fits(payment, event, same_amount, same_payee)]
+            if fitting:
+                take(payment, min(fitting, key=lambda event: abs(days_apart(event['date'], payment['date']))))
                 waiting.remove(payment)
     cleared |= {payment['key'] for payment in recorded_payments(state) if payment.get('cleared')}
-    return free, cleared, planned
+    return free, cleared, planned, waiting
+
+
+def likely_matches(matcher, waiting, free, rows, dismissed):
+    """Charges that could be a logged payment under a name FinCom doesn't know, by payment, for the person to confirm."""
+    found = {}
+
+    def bill_like(event):
+        text = event['text'].upper()
+        return bool(BILL_LIKE.search(text) or PAID_WORDS.search(text))
+
+    def belongs_to_a_bill(payment, event):
+        """An unpaid bill comes first when the bank names it for a similar amount, or when only its amount is exact."""
+        for row in rows:
+            result = row['id'] != payment['item'] and score(matcher, event, row)
+            if not result:
+                continue
+            amounts = bill_amounts(row)
+            if result[1] > 0 and any(abs(event['amount'] - amount) <= amount * .3 for amount in amounts):
+                return True
+            if event['amount'] in amounts and event['amount'] != payment['amount']:
+                return True
+        return False
+
+    def fits(payment, event, same_amount, billed):
+        amounts_fit = event['amount'] == payment['amount'] if same_amount else near(event['amount'], payment['amount'])
+        if not amounts_fit or billed and not bill_like(event) or not event['spent'] or event['debt']:
+            return False
+        if not (-7 if billed else -3) <= days_apart(event['date'], payment['date']) <= LIKELY_DAYS:
+            return False
+        return (not any((ref, payment['item']) in dismissed for ref in event['refs'])
+                and not matcher.fits_another(event, payment['bill']) and not belongs_to_a_bill(payment, event))
+
+    # A store purchase has to match to the cent, and gives way to anything that looks like a bill payment.
+    for same_amount, billed in ((True, True), (True, False), (False, True)):
+        left = [payment for payment in waiting if payment['key'] not in found]
+        options = {payment['key']: [number for number, event in enumerate(free)
+                                    if event not in found.values() and fits(payment, event, same_amount, billed)] for payment in left}
+        wanted = Counter(number for numbers in options.values() for number in numbers)
+        # Only when it points one way.
+        found.update({key: free[numbers[0]] for key, numbers in options.items() if len(numbers) == 1 and wanted[numbers[0]] == 1})
+        # Equal parts of one bill and as many identical charges go together in date order, because any pairing adds up the same.
+        for item in {payment['item'] for payment in left}:
+            parts = sorted((payment for payment in left if payment['item'] == item and payment['key'] not in found), key=lambda payment: payment['date'])
+            numbers = sorted({number for part in parts for number in options[part['key']]}, key=lambda number: free[number]['date'])
+            alike = len({part['amount'] for part in parts}) == len({(free[number]['amount'], free[number]['text']) for number in numbers}) == 1
+            if alike and len(parts) == len(numbers) > 1 and all(wanted[number] <= len(parts) for number in numbers):
+                found.update({part['key']: free[number] for part, number in zip(parts, numbers)})
+    return found
 
 
 def outside(row, when):
@@ -185,9 +273,11 @@ def score(matcher, event, row):
     if not -EARLY <= away <= LATE and not (slow and (strength > 0 or is_check(event))):
         return None
     target = max(row['planned'] or 0, row['minimum'] or 0)
-    if strength < 0:
+    if strength < 0 or not exact and is_fee(event, target):
         return None
     if strength == 0 and (not exact or abs(away) > AMOUNT_ONLY and not (slow and is_check(event)) or matcher.named(event)):
+        return None
+    if not any(near(event['amount'], amount) for amount in bill_amounts(row)) and matcher.fits_another(event, row['bill_id']):
         return None
     if 0 < strength <= 1 and target and not exact and not .3 * (row['minimum'] or target) <= event['amount'] <= 3 * target:
         return None
@@ -202,7 +292,10 @@ def review(state, transactions, links, today, synced, dismissed=(), everyday=lam
     missing   autopay bills counted as paid that the bank hasn't shown
     cleared   recorded payments that have left the spending account
     deposits  money that arrived in the spending account
+    likely    recorded payments the bank may show under another name, waiting to be confirmed: payment id to transaction
+              and the bill
     since     the first day of spending account history, or None without any
+    synced    the last day the transactions cover
     planned   transactions that belong to a bill or a debt, so they aren't everyday spending: reference to bill id
 
     `everyday` says whether a description belongs to a payee the person sorted into an expense.
@@ -218,7 +311,7 @@ def review(state, transactions, links, today, synced, dismissed=(), everyday=lam
         if link['target'] == 'spending' and amount > 0:
             deposits.append({'date': row['date'], 'amount': amount})
     matcher = Matcher(state, payments_seen(state, transactions, links))
-    free, cleared, planned = settle_recorded(state, matcher)
+    free, cleared, planned, waiting = settle_recorded(state, matcher)
     free = [event for event in free if not (event['spent'] and not event['debt'] and everyday(event['text']))]
     for event in free:
         if event['debt']:
@@ -227,6 +320,12 @@ def review(state, transactions, links, today, synced, dismissed=(), everyday=lam
     oldest = (today - timedelta(days=LOOK_BACK)).isoformat()
     rows = [row for row in rows if (row['scheduled_on'] >= oldest or not row['bill_id']) and row['scope'] == 'paycheck' and not row.get('expense') and not row.get('plan_removed')
             and not row['duplicate'] and not row['skipped'] and (row['assumed'] or not row['settled'])]
+    # Ask only about payments that Cash until payday lists. One marked cleared still keeps its charge, so no other bill takes it.
+    asking = [payment for payment in waiting if not payment['expense'] and not payment.get('loan') and payment['scope'] == 'paycheck'
+              and 'spending' in first and payment['date'] >= waits_since(first['spending'], today)]
+    likely = likely_matches(matcher, asking, free, rows, dismissed)
+    free = [event for event in free if event not in likely.values()]
+    likely = {key: event for key, event in likely.items() if key not in cleared}
     pairs = []
     for number, event in enumerate(free):
         for row in rows:
@@ -257,5 +356,8 @@ def review(state, transactions, links, today, synced, dismissed=(), everyday=lam
         if (row['assumed'] and row['id'] not in found and starts and days_apart(due, min(starts)) >= 3
                 and days_apart(synced.isoformat(), due) >= DRAFT_GRACE):
             missing[row['id']] = {'period': period_index(state['settings'], date.fromisoformat(row['scheduled_on']))}
-    return {'found': found, 'missing': missing, 'cleared': cleared, 'deposits': deposits, 'since': first.get('spending'),
-            'planned': planned}
+    items = {payment['key']: {'item': payment['item'], 'bill': payment['bill']} for payment in waiting if payment['key'] in likely}
+    return {'found': found, 'missing': missing, 'cleared': cleared, 'deposits': deposits, 'since': first.get('spending'), 'synced': synced,
+            'planned': planned,
+            'likely': {key: {**items[key], 'ref': min(event['refs']), 'date': event['date'], 'amount': event['amount'], 'text': event['text']}
+                       for key, event in likely.items()}}

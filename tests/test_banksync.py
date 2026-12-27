@@ -552,6 +552,51 @@ class BankServerTest(ServerTest):
         self.assertEqual(self.post('/api/bank/dismiss', {'id': extra['id'], 'ref': extra['ref']})[0], 200)
         self.assertEqual(self.request('GET', '/api/view?cash=1&period=0')[1]['payments']['extras'], [])
 
+    def test_a_renamed_payee_is_offered_and_turned_down(self):
+        self.assertEqual(self.post('/api/bank/dismiss', {'id': 'x', 'ref': 'y'})[0], 400, 'Nothing to dismiss without a bank.')
+        today = datetime.now(ZONE).date()
+        state = self.server.store.read()
+        when = (today - timedelta(days=4)).isoformat()
+        mutate(state, 'item', dict(name='Roof', planned=50000, scope='paycheck', planned_on=when, due_on=None, minimum=None), today)
+        item = state['items'][-1]['id']
+        mutate(state, 'quick-item', {'id': item, 'operation': 'paid', 'amount': 50000, 'date': when}, today)
+        self.server.store.write(state['revision'], state)
+        rows = [('t1', 40, '-5.00', 'CORNER CAFE'), ('t2', 2, '-499.38', 'NEWBRAND PPD')]
+        self.bridge.accounts = (200, account_set({'id': 'check', 'name': 'Checking', 'balance': '2400.00', 'balance-date': stamp(today), 'transactions': [
+            {'id': key, 'posted': stamp(today - timedelta(days=ago)), 'amount': amount, 'description': text} for key, ago, amount, text in rows]}))
+        self.server.bank.clock = lambda: float(stamp(today, 9))
+        self.post('/api/bank/connect', {'token': TOKEN})
+        self.post('/api/bank/links', {'links': {'check': {'target': 'spending', 'flip': False}}})
+        self.server.bank.fetch(ZONE)
+        waiting = lambda: self.request('GET', '/api/view?cash=1')[1]['cash']['uncleared']
+        match = waiting()[0]['match']
+        self.assertEqual((match['amount'], match['text']), (49938, 'NEWBRAND PPD'))
+        for bad in ({'id': item, 'ref': 'x'}, {'id': 'x', 'ref': match['ref']}, {'id': item, 'ref': [match['ref']]}):
+            self.assertEqual(self.post('/api/bank/dismiss', bad)[0], 400)
+        self.assertEqual(self.post('/api/bank/dismiss', {'id': item, 'ref': match['ref']})[0], 200)
+        self.assertIsNone(waiting()[0]['match'])
+
+    def test_a_shortfall_announces_itself_once(self):
+        today = datetime.now(ZONE).date()
+        state = self.server.store.read()
+        state['settings'].update(anchor=today.isoformat(), cadence=14, income=200000, cash=50000, cash_as_of=today.isoformat())
+        mutate(state, 'item', dict(name='Roof', planned=300000, scope='paycheck', planned_on=(today + timedelta(days=3)).isoformat(),
+                                   due_on=None, minimum=None), today)
+        self.server.store.write(state['revision'], state)
+        short = lambda: self.request('GET', '/api/view?cash=1')[1]['ahead']['shortfall']
+        seen = {key: short()[key] for key in ('payday', 'level', 'amount')}
+        self.assertTrue(short()['announce'])
+        for changed in (None, 5, [], [None], seen, [{**seen, 'amount': seen['amount'] + 1}], [{**seen, 'payday': [1]}]):
+            self.assertEqual(self.post('/api/bank/shortfall', {'shown': changed})[0], 200)
+            self.assertTrue(short()['announce'], 'Only the shortfall that was shown counts as seen.')
+        revision = self.server.store.read()['revision']
+        self.assertEqual(self.post('/api/bank/shortfall', {'shown': [seen]})[0], 200)
+        self.assertFalse(short()['announce'])
+        self.assertEqual(self.server.store.read()['revision'], revision, 'Seeing a warning isn’t a change to the plan.')
+        self.assertNotIn('ahead', self.request('GET', '/api/view')[1])
+        self.server.bank.note_shortfall((today + timedelta(days=40)).isoformat(), 'usual', 100, today + timedelta(days=30))
+        self.assertEqual(len(self.server.bank.shortfalls()), 1, 'Past paydays are forgotten.')
+
     def test_a_bill_payment_is_offered_confirmed_and_dismissed(self):
         today = datetime.now(ZONE).date()
         self.server.bank.clock = lambda: float(stamp(today, 9))

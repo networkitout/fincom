@@ -185,13 +185,43 @@ let unclearedOpen = null;     // Whether the person opened or closed the list.
 
 function unclearedList(uncleared) {
   if (!uncleared.length) return '';
-  return `<details class="uncleared"${unclearedOpen ?? uncleared.some(row => row.late) ? ' open' : ''}><summary>What hasn’t cleared (${uncleared.length})</summary>
-    ${uncleared.map(({id, payment_id: payment, name, amount, date, late}) => `<div class="uncleared-row">
+  return `<details class="uncleared"${unclearedOpen ?? uncleared.some(row => row.late || row.match) ? ' open' : ''}><summary>What hasn’t cleared (${uncleared.length})</summary>
+    ${uncleared.map(({id, payment_id: payment, name, amount, date, late, match}) => `<div class="uncleared-row">
       <span>${h(name)} <small${late ? ' class="late"' : ''}>${payment ? 'Paid' : 'Autopay'} ${dateLabel(date)}${late ? ' · not at your bank after 10 days' : ''}</small></span>
       <strong class="money">${money(amount)}</strong>
       ${payment ? `<button type="button" class="button link small" data-command="payment-cleared" data-id="${h(id)}" data-payment-id="${h(payment)}"
         data-key="${h(`cleared:${payment}`)}" aria-label="${h(`${name}, ${money(amount)}, cleared`)}"${quickPending.has(id) ? ' disabled' : ''}>It cleared</button>` : ''}
+      ${match ? likelyMatch(id, payment, name, match) : ''}
     </div>`).join('')}</details>`;
+}
+
+// A charge that could be a logged payment under a name FinCom doesn't know, such as a lender that changed its name.
+function likelyMatch(id, payment, name, {amount, date, text}) {
+  const action = (operation, label, spoken, style) => `<button type="button" class="button small ${style}" data-command="likely-match" data-id="${h(id)}"
+    data-payment-id="${h(payment)}" data-operation="${operation}" data-key="${h(`likely:${operation}:${payment}`)}" aria-label="${h(spoken)}"${
+    quickPending.has(id) ? ' disabled' : ''}>${label}</button>`;
+  return `<div class="bank-match"><p>Could this be it? Bank shows <strong class="money">${money(amount)}</strong> on ${dateLabel(date)}
+      <span class="meta">${h(text)}</span></p>
+    ${action('confirm', 'Yes, that’s it', `Yes, ${money(amount)} on ${dateLabel(date)} was ${name}`, '')}
+    ${action('dismiss', 'No', `No, that charge wasn’t ${name}`, 'link')}</div>`;
+}
+
+async function answerLikely({id, paymentId, operation}, control) {
+  const {name, match} = view.cash.uncleared.find(row => row.payment_id === paymentId);
+  if (operation === 'confirm') {
+    queueRowAction(control, 'payment-cleared', {id, payment_id: paymentId, bank: match.ref}, `${name} cleared on ${dateLabel(match.date)}.${
+      view.state.items.find(item => item.id === id)?.bill_id ? ' FinCom will know that name next time.' : ''}`);
+    return;
+  }
+  control.disabled = true;
+  try {
+    await postBank('/api/bank/dismiss', {id, ref: match.ref});
+    await load();
+    notify(`FinCom won’t suggest that charge for ${name} again.`);
+  } catch (failure) {
+    control.disabled = false;
+    notify(failure.message);
+  }
 }
 
 // The spending account from today to the next paycheck. It's about now, so other pay periods don't show it.
@@ -378,6 +408,7 @@ document.addEventListener('toggle', event => {
 document.addEventListener('click', event => {
   const control = event.target.closest('[data-command]');
   if (control?.dataset.command === 'deposit') answerDeposit(control.dataset.id, control.dataset.operation, control);
+  if (control?.dataset.command === 'likely-match') answerLikely(control.dataset, control);
   if (control?.dataset.command === 'match-bill') {
     const {id, operation} = control.dataset;
     queueRowAction(control, 'match-bill', {id, operation}, `${getItem(id).name} ${operation === 'use' ? 'now matches its bill' : 'keeps its own amounts'}.`);

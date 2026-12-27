@@ -9,6 +9,7 @@ The code is the source of truth for how things work, and this file is the source
 | Colors, sizes, and component styles | `static/styles.css` |
 | Working tables: columns, amount boxes, editing, stamps, keyboard | `static/tables.js` |
 | Pages built on them | `static/billpay.js`, `static/directory.js`, `static/debts.js`, `static/spending.js` |
+| Shortfall warning | `static/lookahead.js` |
 | Headings, panels, buttons, badges, dialogs, messages | `static/app.js` |
 | Signing in | `static/signin.js` |
 | Rules a test can check | `tests/test_design_system.py` |
@@ -134,6 +135,7 @@ When the bank shows something about a row, put one `.bank-match` note under the 
 - **Draft not seen:** amber text under the Autopay stamp, with **It was paid** and **It didn’t draft**.
 - **Purchases for an expense:** green text with the total, the latest date, how many, and where, built by `spendingNote()`. The amount box holds only what isn't logged yet. A spent budget has a stamp and no box, so it gets a **Log** button with the amount.
 - **Extra deposit:** a `.hero-note` line in the payment window, built by `depositNotes()`, with **Count it** and **Leave out**. A counted deposit stays visible as "Includes $…", with **Don’t count it**, so the total always explains itself.
+- **Logged payment under another name:** the same note inside its row in `unclearedList()`, built by `likelyMatch()`. It asks "Could this be it?", with **Yes, that’s it** and **No**, and opens the list. Apart from a check or spending logged on an expense, an equal amount is never enough to clear a payment without asking.
 - FinCom must never mark a bill paid, log spending, or count a deposit from a match by itself.
 - When matches belong to rows the list isn't showing, say how many and where in a `.budget-line` under the status bar, with **Show**.
 
@@ -173,7 +175,18 @@ Something FinCom noticed that no row on the page stands for goes in the **Surpri
 
 ### Cash until payday
 
-`cashPanel()` on Overview uses `.mini-metrics` as a sum that reads left to right: the balance, what's still to come off it, and what's left. Every amount that changes the answer gets its own figure. A badge gives the verdict in words. Anything left out of the sum is named in the note below it. An old balance shows no answer, only a way to update it. Payments the bank hasn't shown are listed in `unclearedList()`, each with **It cleared**. The list opens by itself when one is late. An unpaid one-time item from an earlier pay period gets a `.budget-line` with **Show**.
+`cashPanel()` on Overview uses `.mini-metrics` as a sum that reads left to right: the balance, what's still to come off it, and what's left. Every amount that changes the answer gets its own figure. A badge gives the verdict in words. Anything left out of the sum is named in the note below it. An old balance shows no answer, only a way to update it. Payments the bank hasn't shown are listed in `unclearedList()`, each with **It cleared**. The list opens by itself when one is late or has a possible match. An unpaid one-time item from an earlier pay period gets a `.budget-line` with **Show**.
+
+### Shortfall warning
+
+`shortfallPanel()` sits above everything else on Overview for as long as the spending account is heading below zero in the next four paydays. It's the only thing in FinCom that may interrupt.
+
+- **Banner:** a `.callout` that names the amount and the payday. It's red, and it says how certain the shortfall is: the bills alone don't fit, the bills and budgets don't fit, or only usual spending doesn't.
+- **Which one:** the most certain shortfall, and the earliest payday if several are equally certain. When another one comes sooner, the same sentence names it. A less certain shortfall must never hide a more certain one.
+- **Look ahead:** a short table of what's left just before each payday, with **If you keep to your budgets** beside **At your usual spending**. Keep a plan and a habit in separate columns, and never add them into one number. A negative amount says "short" in words.
+- **What’s causing it:** a `.sum-list` that adds up to the shortfall, then what usual spending comes to beyond the budgets. Any `.sum-list` must add up line by line.
+- **Pop-up:** `announceShortfall()` opens once for each new shortfall. It opens again for the same payday only if the shortfall becomes more certain, or grows by both $100 and a quarter at the same level. It must never open while someone is typing or saving, while an Undo is on screen, or while another dialog is open. It ends with one thing to do, such as how much is safe to spend. The server remembers what was shown, because amounts don't go in the browser's storage.
+- **Questions first:** when logged payments may have cleared under another name, there's no pop-up until they're answered. If those payments could explain the whole shortfall, the banner is amber and asks about them.
 
 ### Linking outside accounts
 
@@ -190,7 +203,7 @@ When recording several loan-funded payments, use one dialog with a fieldset for 
 - **Buttons:** one `primary` per page heading. `small` inside panels. `link` for secondary actions in a row. `danger` only for permanent deletion. The label starts with a verb, and the title names the record, such as "Skip Electric", because screen readers read it alone.
 - **Badges:** `badge(text, tone)`. Green is fine, amber needs attention, red is overdue or failed, and no tone is neutral. Never rely on the color alone.
 - **Messages:** `notify()` at the bottom left, clear of the amount column. Say what was saved, and what it means if that isn't obvious: "Electric: $85.00 marked paid. That's $15.00 under budget."
-- **Callouts:** for something to decide or fix, not for tips.
+- **Callouts:** for something to decide or fix, not for tips. Amber is for attention, and red only for money that will run short.
 - **Reminders:** something due for the whole workspace, such as a backup, is one amber callout under the Overview heading, with the action and a **Not now** link that hides it for 14 days in that browser. Settings shows the same status all the time.
 - **Empty lists:** say what goes there and how to add it, or that nothing needs doing.
 - **Icons:** from the `icons` list in `app.js`, always beside a word unless the meaning is universal, such as an arrow or close.

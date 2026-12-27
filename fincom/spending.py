@@ -7,9 +7,10 @@ import re
 from datetime import date, timedelta
 from hashlib import sha256
 from math import ceil
+from statistics import median
 
-from .bankmatch import NOISE, PAID_WORDS, Matcher, days_apart, reference, words
-from .categories import CATEGORY, IGNORE, NAMES, Categorizer, automatic, is_expense
+from .bankmatch import BILL_LIKE, NOISE, PAID_WORDS, Matcher, days_apart, reference, words
+from .categories import CATEGORY, IGNORE, NAMES, TRANSFER, Categorizer, automatic, is_expense
 from .planning import decorate, payday, period_index, schedule
 
 AVERAGE_DAYS = 84           # twelve weeks smooths out a big shop
@@ -18,6 +19,9 @@ CYCLE_DAYS = {'biweekly': 14, 'monthly': 365 / 12, 'quarterly': 365 / 4}
 MONTH = range(25, 37)       # days between monthly charges, with room for weekends
 CURRENT_DAYS = 40           # a charge older than this has stopped
 PAYDAY_DAYS = 45
+MOST_PERIODS = 6            # pay periods that show a habit, without going back to last season
+LEAST_PERIODS = 2
+TO_A_LENDER = re.compile(r'\b(CREDIT ?CARD|LOAN|LENDING|MORTGAGE)\b')
 LEAST_DEPOSIT = 100_00      # smaller deposits, such as refunds and account checks, aren't worth asking about
 
 
@@ -151,6 +155,62 @@ def by_payee(state, rows, categorizer, synced):
                                       'account': row['target'], 'to': row['to'], 'own': categorizer.exceptions.get(row['ref'], '')}
                                      for row in reversed(found)]})
     return sorted(result, key=lambda row: (-row['total'], row['id'])), [row for row in bills if row['to'] != IGNORE]
+
+
+def everyday(state, payees, planned, seen):
+    """Purchases from the spending account that no bill explains. Transfers, loans, and card payments aren't purchases."""
+    bills = [bill['id'] for bill in state['bills'] if bill['active'] and not bill.get('expense')]
+    cards = {debt['bill_id'] for debt in state['debts'] if debt['kind'] == 'revolving'}
+    cards |= {bill['id'] for bill in state['bills'] if bill['category'] == 'Credit card'}
+    matcher = Matcher(state, [])
+    for row in planned:
+        matcher.learn(seen['planned'].get(row['ref']), {'words': words(row['text'])})
+    # Until the person answers, what may be a bill under another name is more likely that than shopping.
+    asked = {}
+    for match in seen['likely'].values():
+        text = match['text'].upper()
+        if BILL_LIKE.search(text) or PAID_WORDS.search(text):
+            matcher.learn(match['bill'], {'words': words(text)})
+            asked[match['ref']] = match
+
+    def bill_payment(row):
+        text = row['text'].upper()
+        event = {'debt': None, 'words': words(text)}
+        if row['ref'] in asked or TO_A_LENDER.search(text) or TRANSFER.search(text):
+            return True
+        like_a_bill = BILL_LIKE.search(text) or PAID_WORDS.search(text)
+        # A store's card shares its name with the store, so only the wording tells a payment from shopping there.
+        # So can a small bill, such as a store's membership, which leaves only the amount to go by.
+        return any(strength > 0 and like_a_bill or strength > 1 and bill not in cards
+                   or strength == 1 and bill not in cards and row['amount'] <= 3 * max(matcher.amounts[bill], default=0)
+                   for bill in bills if (strength := matcher.strength(event, bill, '')))
+
+    return [row for payee in payees for row in payee['purchases']
+            if row['account'] == 'spending' and row['to'] != IGNORE
+            and (is_expense(row['to']) or not bill_payment(row))]
+
+
+def usual_spending(state, purchases, since, synced):
+    """What everyday spending from the account comes to in a normal pay period, or None without enough history.
+
+    It's the median, so one big purchase doesn't make every pay period look expensive.
+    """
+    settings = state['settings']
+    index = period_index(settings, synced)
+    starts = lambda number: payday(settings, number).isoformat()
+    spent = lambda number: sum(row['amount'] for row in purchases if starts(number) <= row['date'] < starts(number + 1))
+    complete = []
+    while len(complete) < MOST_PERIODS and starts(index - 1 - len(complete)) >= since:
+        complete.append(index - 1 - len(complete))
+    if len(complete) < LEAST_PERIODS or days_apart(starts(index), starts(complete[-1])) < LEAST_DAYS:
+        return None
+    amount = round(median(map(spent, complete)))
+    if amount <= 0:
+        return None
+    # A one-off, such as new tires, doesn't replace the groceries still to come.
+    largest = max(row['amount'] for row in purchases if starts(complete[-1]) <= row['date'] < starts(index))
+    so_far = sum(row['amount'] for row in purchases if row['date'] >= starts(index) and row['amount'] <= 2 * largest)
+    return {'amount': amount, 'periods': len(complete), 'start': starts(index), 'so_far': max(0, so_far)}
 
 
 def account_names(state):
@@ -297,5 +357,7 @@ def analyze(state, transactions, links, today, synced, seen, sorting, dismissed=
         'expenses': averages(state, bought, first['spending'], synced) if 'spending' in first else [],
         'notices': sorted(notices, key=lambda notice: (order[notice['kind']], -(notice['amount'] or 0))),
         'extras': extra_deposits(state, deposits, paid, dismissed),
+        'usual': usual_spending(state, everyday(state, payees, [row for row in own if row['planned']], seen), first['spending'], synced)
+                 if 'spending' in first else None,
         'since': first.get('spending'), 'period_start': payday(state['settings'], period_index(state['settings'], today)).isoformat(),
     }

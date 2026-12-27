@@ -18,6 +18,7 @@ from .banksync import BankError, BankSync, apply_balances, bank_path, create_acc
 from .backup import MAX_BACKUP, make_backup, read_backup
 from .categories import is_expense, valid_target
 from .data import Conflict, Store, mutate, subject
+from .lookahead import look_ahead
 from .planning import cash_outlook, dashboard, future_income_plan, payoff_plan, projected_load, review_backlog, strategy_export
 from .spending import analyze, payee
 from .workbook import MAX_UPLOAD, read_workbook
@@ -29,6 +30,7 @@ FILES = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascrip
          '/consolidation.js': ('consolidation.js', 'text/javascript'),
          '/signin.js': ('signin.js', 'text/javascript'), '/banksync.js': ('banksync.js', 'text/javascript'),
          '/spending.js': ('spending.js', 'text/javascript'),
+         '/lookahead.js': ('lookahead.js', 'text/javascript'),
          '/directory.js': ('directory.js', 'text/javascript'), '/debts.js': ('debts.js', 'text/javascript'),
          '/styles.css': ('styles.css', 'text/css'), '/favicon.svg': ('favicon.svg', 'image/svg+xml'),
          '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json'),
@@ -187,6 +189,7 @@ class Handler(BaseHTTPRequestHandler):
                 seen, response['cash'] = compare_with_bank(self.server, state, today)
                 response['payments'] = {key: seen[key] for key in ('found', 'missing', 'occurrences', 'extras')}
                 response['notices'] = len(seen['notices'])
+                response['ahead'] = look_ahead(state, today, response['cash'], seen, self.server.bank.shortfalls())
             if query.get('security') == ['1']:
                 response['security'] = self.server.auth.overview(self.session_token())
             if query.get('payoff') == ['1']:
@@ -317,10 +320,22 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/bank/dismiss':
                 ref, item = request.get('ref'), request.get('id')
                 seen = compare_with_bank(self.server, self.server.store.read(), self.today())[0]
-                shown = {**{key: row['ref'] for key, row in seen['found'].items()}, **{row['id']: row['ref'] for row in [*seen['notices'], *seen['extras']]}}
-                if not isinstance(item, str) or not ref or shown.get(item) != ref:
+                shown = {*((key, row['ref']) for key, row in seen['found'].items()), *((row['id'], row['ref']) for row in [*seen['notices'], *seen['extras']]),
+                         *((row['item'], row['ref']) for row in seen['likely'].values())}
+                if not isinstance(item, str) or not isinstance(ref, str) or (item, ref) not in shown:
                     raise ValueError('That suggestion changed. Reload to see the latest.')
                 bank.dismiss(ref, item, self.today())
+                self.send_json(200, {})
+            elif path == '/api/bank/shortfall':
+                state, today = self.server.store.read(), self.today()
+                seen, cash = compare_with_bank(self.server, state, today)
+                short = (look_ahead(state, today, cash, seen) or {}).get('shortfall') or {}
+                # Only what the person was shown counts as seen. One that changed since then can still announce itself.
+                shown = request.get('shown')
+                for found in (short, short.get('sooner')):
+                    seen_now = found and {key: found[key] for key in ('payday', 'level', 'amount')}
+                    if seen_now and isinstance(shown, list) and seen_now in shown:
+                        bank.note_shortfall(**seen_now, today=today)
                 self.send_json(200, {})
             elif path == '/api/bank/payee':
                 chosen = request.get('payees')
@@ -413,7 +428,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 BANK_PATHS = {'/api/bank/connect', '/api/bank/links', '/api/bank/create', '/api/bank/sync', '/api/bank/dismiss', '/api/bank/payee',
-              '/api/bank/purchase', '/api/bank/disconnect'}
+              '/api/bank/purchase', '/api/bank/shortfall', '/api/bank/disconnect'}
 SPENDING_KEYS = ('payees', 'bills', 'categories', 'accounts', 'expenses', 'notices', 'since', 'period_start')
 BANK_FORMS = BANK_PATHS - {'/api/bank/sync', '/api/bank/disconnect'}
 
@@ -423,8 +438,8 @@ def compare_with_bank(server, state, today):
     bank = server.bank
     synced = bank.status().get('last_sync') if bank.connected() else None
     if not synced:
-        nothing = {'found': {}, 'missing': {}, 'occurrences': {}, 'extras': [], 'payees': [], 'bills': [],
-                   'categories': [], 'accounts': [], 'expenses': [], 'notices': [], 'since': None, 'period_start': None}
+        nothing = {'found': {}, 'missing': {}, 'likely': {}, 'occurrences': {}, 'extras': [], 'payees': [], 'bills': [],
+                   'categories': [], 'accounts': [], 'expenses': [], 'notices': [], 'usual': None, 'since': None, 'period_start': None}
         return nothing, cash_outlook(state, today)
     links = {account: link for account, link in bank.links().items() if link['target'] in targets(state)}
     transactions, sorting, dismissed = bank.transactions(), bank.sorting(), bank.dismissed()

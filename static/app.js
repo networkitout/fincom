@@ -24,6 +24,7 @@ const icons = {
   right: '<path d="m9 5 7 7-7 7"/>',
   arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
   bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/>',
+  alert: '<path d="M12 4 2.5 20h19zm0 6v4.5m0 2.7h.01"/>',
   bolt: '<path d="m13 2-8 12h6l-1 8 9-12h-6z"/>',
   home: '<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zm6 11v-7h6v7"/>',
   upload: '<path d="M12 16V3m-5 5 5-5 5 5M4 17v4h16v-4"/>',
@@ -214,7 +215,7 @@ function overview() {
   });
   return heading('Your pay period', 'See what each paycheck needs to cover.', button(
     'Add one-time item', 'one-time', {symbol: 'plus', style: 'primary'},
-  )) + backupReminder() +
+  )) + backupReminder() + shortfallPanel() +
     `<div class="overview-grid">
       <section class="hero" aria-label="Selected pay period">
         <div class="hero-top">
@@ -804,6 +805,8 @@ async function load() {
     view = data;
     showSignedIn();
     draw();
+    // After the caller's own message, so an Undo is on screen first.
+    setTimeout(announceShortfall);
   } catch (error) {
     if (running !== requestNumber) return;
     main.innerHTML = `<section class="panel empty"><h2>FinCom could not load</h2><p>${h(error.message)}</p>
@@ -830,7 +833,10 @@ function notify(message, undoRevision) {
   toast.innerHTML = `<span>${h(message)}</span>` +
     (undo ? button('Undo', 'undo', {id: undoRevision, style: 'link small toast-undo', title: 'Undo this change'}) : '');
   toast.hidden = false;
-  toastTimer = setTimeout(() => { toast.hidden = true; }, undo ? 9000 : 3400);
+  toastTimer = setTimeout(() => {
+    toast.hidden = true;
+    announceShortfall();
+  }, undo ? 9000 : 3400);
 }
 
 function openDialog(title, contents) {
@@ -1535,6 +1541,7 @@ dialog.addEventListener('change', event => {
 });
 dialog.addEventListener('close', () => {
   restoreCandidate = null;
+  shortfallSeen();
   if (previousFocus?.isConnected) previousFocus.focus();
 });
 window.addEventListener('hashchange', route);

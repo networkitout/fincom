@@ -738,6 +738,7 @@ dialog .callout { margin-bottom: 0; }
 .uncleared { padding: 0 20px 18px; }
 .uncleared-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); padding-top: var(--space-2); font-size: var(--text-md); }
 .uncleared-row small { color: var(--muted); font-size: var(--text-sm); }
+.uncleared-row .bank-match { flex-basis: 100%; margin-top: 0; }
 .uncleared-row .late { color: var(--amber); font-weight: 650; }
 .overview-grid .cash-panel { grid-column: 1 / -1; min-width: 0; }
 .cash-panel .panel-head { flex-wrap: wrap; }
@@ -771,4 +772,24 @@ dialog .callout { margin-bottom: 0; }
 .steps { margin: 0; padding-left: 1.3em; display: grid; gap: var(--space-1); font-size: var(--text-md); line-height: 1.5; }
 @media (max-width: 640px) {
   .bank-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+}
+
+/* The shortfall warning: a banner and the next few paydays on Overview, and the pop-up */
+.callout.red, [data-theme="dark"] .callout.red { border-color: var(--red); background: var(--red-light); color: var(--red); }
+.callout-title { font-size: var(--text-xl); }
+.shortfall-panel { margin-bottom: 18px; padding-top: var(--space-4); }
+.shortfall-panel .callout { margin: 0 var(--space-5) var(--space-4); }
+.shortfall-panel h2 { padding: 0 var(--space-5) var(--space-2); }
+.shortfall-panel th { white-space: normal; vertical-align: bottom; }
+.shortfall-causes { padding: var(--space-3) var(--space-5) var(--space-4); }
+.shortfall-causes .cash-note { padding: 0; }
+.sum-list { margin: var(--space-3) 0; font-size: var(--text-md); }
+.sum-list div { display: flex; justify-content: space-between; gap: var(--space-4); padding: var(--space-2) 0; border-top: 1px solid var(--border); }
+.sum-list div:last-child { font-weight: 700; }
+.sum-list dd { margin: 0; }
+.shortfall-amount { margin: 0; color: var(--red); font-size: 24px; font-weight: 700; }
+.shortfall-dialog .dialog-actions { margin-top: var(--space-4); }
+@media (max-width: 540px) {
+  .shortfall-panel .callout { margin-inline: 13px; }
+  .shortfall-panel h2, .shortfall-causes { padding-inline: 13px; }
 }

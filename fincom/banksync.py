@@ -224,6 +224,8 @@ class BankSync:
             db.execute('CREATE TABLE IF NOT EXISTS exceptions (ref TEXT PRIMARY KEY, target TEXT, saved TEXT)')
             # Suggestions the person turned down.
             db.execute('CREATE TABLE IF NOT EXISTS dismissed (ref TEXT, item TEXT, saved TEXT, PRIMARY KEY (ref, item))')
+            # Shortfalls the person has been told about, so the pop-up doesn't come back until one gets worse.
+            db.execute('CREATE TABLE IF NOT EXISTS shortfalls (payday TEXT PRIMARY KEY, level TEXT, amount INTEGER)')
         os.chmod(path, 0o600)
 
     def connect(self):
@@ -289,6 +291,7 @@ class BankSync:
             db.execute('DELETE FROM dismissed')
             db.execute('DELETE FROM sorting')
             db.execute('DELETE FROM exceptions')
+            db.execute('DELETE FROM shortfalls')
 
     def fetch(self, zone, manual=False):
         with self.lock:
@@ -365,6 +368,15 @@ class BankSync:
     def dismiss(self, ref, item, today):
         with closing(self.connect()) as db, db:
             db.execute('INSERT OR REPLACE INTO dismissed VALUES (?, ?, ?)', (ref, item, today.isoformat()))
+
+    def shortfalls(self):
+        with closing(self.connect()) as db:
+            return {payday: {'level': level, 'amount': amount} for payday, level, amount in db.execute('SELECT * FROM shortfalls')}
+
+    def note_shortfall(self, payday, level, amount, today):
+        with closing(self.connect()) as db, db:
+            db.execute('DELETE FROM shortfalls WHERE payday < ?', (today.isoformat(),))
+            db.execute('INSERT OR REPLACE INTO shortfalls VALUES (?, ?, ?)', (payday, level, amount))
 
     def sorting(self):
         with closing(self.connect()) as db:
