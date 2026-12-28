@@ -48,7 +48,7 @@ const compactCurrency = new Intl.NumberFormat('en-US', {
 const shortDate = new Intl.DateTimeFormat('en-US', {month: 'short', day: 'numeric', timeZone: 'UTC'});
 const fullDate = new Intl.DateTimeFormat('en-US', {month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC'});
 const weekday = new Intl.DateTimeFormat('en-US', {weekday: 'long', timeZone: 'UTC'});
-const scopeNames = {paycheck: 'This paycheck', external: 'Paid separately', payroll: 'Payroll deduction'};
+const scopeNames = {paycheck: 'This paycheck', other: 'Another account', external: 'Paid separately', payroll: 'Payroll deduction'};
 const kindNames = {revolving: 'Credit card', installment: 'Installment', secured: 'Secured', other: 'Other'};
 const categories = ['Credit card', 'Utilities', 'Auto', 'Housing', 'Insurance', 'Personal loan',
   'Home equity', 'Savings', 'Flex spending', 'Other'];
@@ -255,6 +255,7 @@ function overview() {
             ${period.index !== dashboard.upcoming_index ? button('Upcoming payday', 'period', {id: dashboard.upcoming_index, style: 'link small'}) : ''}</div>`)}
         ${payBar(ownItems)}
         ${balanceFlags()}
+        ${fundingOffers()}
         ${bankElsewhere()}
         ${noticeLine()}
         ${counts.expenses ? `<div class="budget-line"><span>Recurring expenses</span>
@@ -548,6 +549,10 @@ function selectField(label, id, choices, current) {
     `<option value="${h(value)}"${value === current ? ' selected' : ''}>${h(name)}</option>`
   ).join('')}</select></label>`;
 }
+
+const fundingField = current => selectField('Funding', 'scope', Object.entries(scopeNames), current);
+const fundingHelp = () => `<p class="subtext">Another account means you pay it from an account other than ${h(view.state.settings.account)}.
+  Paid separately means someone else pays it, or it’s on a card you already pay.</p>`;
 
 function dateField(label, id, value, options = {}) {
   return field(label, id, value, {type: 'date', ...options});
@@ -887,9 +892,10 @@ function billDialog(id, draft = {}) {
     ${field('Preferred payment day', 'planned_day', row.planned_day, {type: 'number', min: 1, max: 31})}
     ${moneyField('Typical payment', 'typical', row.typical)}
     ${moneyField('Latest statement minimum', 'minimum', row.minimum)}
-    ${selectField('Funding', 'scope', Object.entries(scopeNames), row.scope)}
+    ${fundingField(row.scope)}
     ${selectField('Autopay', 'autopay', [['unknown', 'Unknown'], ['yes', 'Yes'], ['no', 'No']], row.autopay)}
   </div>
+  ${fundingHelp()}
   <p class="subtext">With autopay on, FinCom counts each payment as made once its date passes. To flag a draft that failed,
     open the payment’s Details and set its status to Needs verification, or log the actual amount.</p>
   ${checkbox('Consider this bill for due-date changes', 'movable', row.movable)}
@@ -917,8 +923,9 @@ function expenseDialog(id) {
       {type: 'number', min: 1, max: 31})}</div>
     <div data-frequency="quarterly">${dateField('First planned date', 'quarterly_from',
       row.quarterly_from || selectedPeriod().start)}</div>
-    ${selectField('Funding', 'scope', Object.entries(scopeNames), row.scope)}
+    ${fundingField(row.scope)}
   </div>
+  ${fundingHelp()}
   ${checkbox('Active recurring expense', 'active', row.active)}
   ${memo(row.notes)}
   <p class="subtext">FinCom assigns each occurrence to the paycheck window that contains its planned date.</p>
@@ -1044,14 +1051,17 @@ function paymentDialog(id) {
     </div>
     <div class="dialog-section"><h3>${row.expense ? 'Spending history' : 'Payment history'}</h3>
       ${row.payments.length ? row.payments.map(event => `<div class="history-row"><span>${dateLabel(event.date, true)}
-        <strong class="money">${money(event.amount)}</strong>${event.notes ? ` <span class="meta">${h(event.notes)}</span>` : ''}</span>
-        ${button('Remove entry', 'remove-payment', {id: id + ',' + event.id, style: 'small'})}</div>`).join('') :
+        <strong class="money">${money(event.amount)}</strong>${event.notes ? ` <span class="meta">${h(event.notes)}</span>` : ''}
+        ${row.scope === 'paycheck' ? `<span class="meta">From ${event.elsewhere_on ? 'another account' : h(view.state.settings.account)}</span>` : ''}</span>
+        <span class="actions">${row.scope === 'paycheck' ? sourceButton(row, event, 'Change to') : ''}
+          ${button('Remove entry', 'remove-payment', {id: id + ',' + event.id, style: 'small'})}</span></div>`).join('') :
         `<p class="subtext">${row.expense ? 'No spending logged for this occurrence.' : 'No confirmed payments logged for this item.'}</p>`}
     </div>
     ${row.expense_closed || row.plan_removed ? '' : `<div class="dialog-section"><h3>${row.expense ? 'Log an expense' : 'Log a completed payment'}</h3>
       ${form('payment', `<div class="form-grid">
         ${moneyField(row.expense ? 'Amount spent' : 'Amount paid', 'amount', row.expense ? null : row.remaining || null, {required: true, min: '.01'})}
         ${dateField(row.expense ? 'Date spent' : 'Date paid', 'date', view.today, {required: true, max: view.today})}
+        ${row.scope === 'paycheck' ? selectField('Paid from', 'source', [['spending', view.state.settings.account], ['other', 'Another account']], 'spending') : ''}
       </div>${memo('')}`, row.expense ? 'Log spending' : 'Log payment', id)}
     </div>`}`);
 }
@@ -1076,8 +1086,8 @@ function oneTimeDialog() {
     ${dateField('Contract due date', 'due_on')}
     ${moneyField('Amount', 'planned', null, {required: true, min: '.01'})}
     ${moneyField('Minimum required', 'minimum', null)}
-    ${selectField('Funding', 'scope', Object.entries(scopeNames), 'paycheck')}
-  </div>${memo('')}`, 'Add item'));
+    ${fundingField('paycheck')}
+  </div>${fundingHelp()}${memo('')}`, 'Add item'));
 }
 
 function cashAccountDialog(id) {
@@ -1413,6 +1423,8 @@ const messages = {
   'budget-offer': 'Budget choice saved.',
   deposit: 'Extra deposits updated.',
   'payment-cleared': 'Payment marked cleared.',
+  'payment-source': 'Payment account changed.',
+  'funding-offer': 'Funding choice saved.',
   payoff: 'Payoff planned.',
   'match-bill': 'Payment amounts updated.',
   'promo-alert': 'Promo alert changed.',

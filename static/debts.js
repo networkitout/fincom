@@ -126,7 +126,8 @@ function payoffDialog(id) {
   const flag = view.dashboard.unplanned.find(row => row.id === id);
   if (!flag) return;
   openDialog(`Plan a payoff for ${flag.name}`, form('payoff', `<p class="subtext">You owed ${money(flag.owed)} on ${dateLabel(flag.as_of)}.
-      The payoff counts in the pay period of the date you choose, and becomes this card’s planned payment there.</p>
+      ${view.state.debts.find(debt => debt.id === id).scope === 'other' ? 'The payoff becomes this card’s planned payment. It doesn’t count against your paycheck, because you pay this card from another account.' :
+        'The payoff counts in the pay period of the date you choose, and becomes this card’s planned payment there.'}</p>
     <div class="form-grid">${moneyField('Amount to pay', 'amount', flag.owed, {min: '.01', required: true})}
       ${dateField('Pay on', 'date', '', {min: view.today, required: true})}</div>`, 'Plan payoff', id));
 }

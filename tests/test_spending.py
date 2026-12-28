@@ -154,6 +154,11 @@ class ExpenseTest(TestCase):
         self.bank.spent('2026-12-21', 1000, 'KROGER 4')
         self.assertEqual(self.row()['amount'], 1000)
 
+    def test_spending_from_another_account_does_not_use_up_these_purchases(self):
+        mutate(self.bank.state, 'quick-item', {'id': f'{self.food}@2026-12-11', 'operation': 'paid', 'amount': 4000,
+                                               'date': '2026-12-12', 'source': 'other'}, TODAY)
+        self.assertEqual(self.row()['amount'], 11000)
+
     def test_logging_what_the_bank_shows_leaves_the_cash_answer_alone(self):
         left = lambda: cash_outlook(self.bank.state, TODAY, self.bank.analyze(self.sorting))['left']
         before, row = left(), self.row()

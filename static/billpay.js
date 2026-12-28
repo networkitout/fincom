@@ -92,14 +92,14 @@ function payCell(row) {
   const link = (command, label, spoken, extra = '') => `<button type="button" class="button link small" data-command="${command}"
     data-id="${h(row.id)}" aria-label="${h(spoken)}"${extra}${pending}>${label}</button>`;
   const undo = last?.quick ? quickItemButton(row, 'undo-paid', 'Undo', 'left', {paymentId: last.id}) : '';
-  if (row.plan_removed) return `<strong class="money">${money(row.paid)}</strong>`;
+  if (row.plan_removed) return `<strong class="money">${money(row.paid)}</strong>${elsewhereNote(row)}`;
   if (row.skipped && !reopened.has(key)) {
     return stampCell(key, {
       word: 'Skipped', when: row.skipped === 'manual' ? dateLabel(row.skipped_on) : 'Nothing due', style: 'skipped', amount: row.paid,
       actions: row.skipped === 'manual' ? quickItemButton(row, 'unskip', 'Undo', 'left') :
         `<button type="button" class="button link small" data-command="reopen" data-id="${h(key)}"
           aria-label="${h(`Pay ${row.name} anyway`)}"${pending}>Pay anyway</button>`,
-    });
+    }) + elsewhereNote(row);
   }
   if (row.settled && !row.skipped) {
     return stampCell(key, {
@@ -107,7 +107,7 @@ function payCell(row) {
       when: last ? dateLabel(last.date) : row.assumed ? dateLabel(row.due_on || row.planned_on) : '',
       style: row.assumed ? 'assumed' : '', amount: row.paid + row.assumed,
       actions: row.expense_closed ? link('close-expense', 'Reopen', `Reopen ${row.name}`) : undo,
-    }) + bankNote(row) + budgetOffer(row);
+    }) + elsewhereNote(row) + bankNote(row) + budgetOffer(row);
   }
   const form = amountForm('pay', row, {
     suggested: bankFound(row)?.amount ?? bankBought(row)?.amount ?? (row.expense || !row.remaining ? null : row.remaining),
@@ -117,7 +117,7 @@ function payCell(row) {
       data-id="${h(row.id)}" title="Nothing to pay this time" aria-label="${h(`Skip ${row.name}`)}"${pending}>Skip</button>`,
   });
   if (!row.paid && !row.expense) return form + bankNote(row) + billAmountsNote(row);
-  return `${form}${bankNote(row)}${billAmountsNote(row)}<div class="amount-note">
+  return `${form}${elsewhereNote(row)}${bankNote(row)}${billAmountsNote(row)}<div class="amount-note">
     ${row.paid ? `<span>${money(row.paid)} ${row.expense ? 'spent' : 'paid'} so far</span>${undo}` : ''}
     ${row.expense ? link('close-expense', 'Done spending', `Done spending on ${row.name}`, ' title="Release the unspent budget"') : ''}</div>`;
 }
@@ -138,7 +138,7 @@ function bankNote(row) {
   }
   if (!bankMissing(row)) return '';
   return `<div class="bank-match missing"><p>No matching draft at your bank yet</p>
-    ${action('drafted', 'It was paid', `${row.name} was paid`, '')}${action('failed', 'It didn’t draft', `${row.name} didn’t draft`)}</div>`;
+    ${action('drafted', 'It was paid', `${row.name} was paid`, '')}${row.scope === 'paycheck' ? action('elsewhere', 'Paid from another account', `${row.name} was paid from another account`) : ''}${action('failed', 'It didn’t draft', `${row.name} didn’t draft`)}</div>`;
 }
 
 // Payments found for bills in other pay periods, which this list doesn't show.
@@ -154,7 +154,14 @@ function bankElsewhere() {
       periods.get(period)[kind] += 1;
     }
   }
-  return [...periods].sort(([first], [second]) => second - first).map(([period, counts]) => {
+  // The list starts on what the paycheck pays, so say when the bank shows something about a bill that another account pays.
+  const others = filter === 'other' ? [] : selectedPeriod().items.filter(row => row.scope !== 'paycheck');
+  const seen = others.filter(bankFound).length, unseen = others.filter(bankMissing).length;
+  const aside = [seen && `${seen} bank ${seen === 1 ? 'payment' : 'payments'} to confirm`,
+    unseen && `${unseen} autopay ${unseen === 1 ? 'draft' : 'drafts'} not seen at your bank`].filter(Boolean);
+  const asideLine = !aside.length ? '' : `<div class="budget-line"><span>${aside.join(' · ')} under Other funding</span>
+    <button type="button" class="button link small" data-filter="other">Show</button></div>`;
+  return asideLine + [...periods].sort(([first], [second]) => second - first).map(([period, counts]) => {
     const parts = [counts.found && `${counts.found} bank ${counts.found === 1 ? 'payment' : 'payments'} to confirm`,
       counts.missing && `${counts.missing} autopay ${counts.missing === 1 ? 'draft' : 'drafts'} not seen at your bank`,
       counts.bought && `${counts.bought} ${counts.bought === 1 ? 'expense' : 'expenses'} with spending to log`,
@@ -190,10 +197,54 @@ function unclearedList(uncleared) {
       <span>${h(name)} <small${late ? ' class="late"' : ''}>${payment ? 'Paid' : 'Autopay'} ${dateLabel(date)}${late ? ' · not at your bank after 10 days' : ''}</small></span>
       <strong class="money">${money(amount)}</strong>
       ${payment ? `<button type="button" class="button link small" data-command="payment-cleared" data-id="${h(id)}" data-payment-id="${h(payment)}"
-        data-key="${h(`cleared:${payment}`)}" aria-label="${h(`${name}, ${money(amount)}, cleared`)}"${quickPending.has(id) ? ' disabled' : ''}>It cleared</button>` : ''}
+        data-key="${h(`cleared:${payment}`)}" aria-label="${h(`${name}, ${money(amount)}, cleared`)}"${quickPending.has(id) ? ' disabled' : ''}>It cleared</button>${sourceButton({id, name}, {id: payment, amount})}` : ''}
       ${match ? likelyMatch(id, payment, name, match) : ''}
     </div>`).join('')}</details>`;
 }
+
+// Says a logged payment came from a different account, or takes that back.
+function sourceButton({id, name}, {id: payment, amount, elsewhere_on: elsewhere}, verb = 'Paid from') {
+  const label = `${verb} ${elsewhere ? view.state.settings.account : 'another account'}`;
+  return `<button type="button" class="button link small" data-command="payment-source" data-id="${h(id)}" data-payment-id="${h(payment)}"
+    data-operation="${elsewhere ? 'spending' : 'other'}" data-key="${h(`source:${payment}`)}" aria-label="${h(`${name}, ${money(amount)}: ${label}`)}"${
+    quickPending.has(id) ? ' disabled' : ''}>${h(label)}</button>`;
+}
+
+// An answer removes its own button, so the keyboard moves on to the next thing to answer.
+function focusAfterAnswer() {
+  quickQueue.then(() => {
+    if (document.activeElement !== document.body || dialog.open) return;
+    const next = ['[data-command="funding-offer"]', '.uncleared summary', 'table[data-table="bills"] button'];
+    next.map(selector => main.querySelector(selector)).find(Boolean)?.focus();
+  });
+}
+
+function changeSource({id, paymentId, operation}, control) {
+  const item = view.state.items.find(row => row.id === id);
+  const payment = item?.payments.find(row => row.id === paymentId);
+  if (!payment) return;
+  // An Undo under an open dialog can't be reached.
+  if (dialog.open) dialog.close();
+  const {account} = view.state.settings;
+  queueRowAction(control, 'payment-source', {id, payment_id: paymentId, source: operation}, `${getBill(item.bill_id)?.name ?? item.name}: ${money(payment.amount)} ${
+    operation === 'other' ? `was paid from another account, so it doesn’t count against ${account}.` : `counts against ${account} again.`}`);
+  focusAfterAnswer();
+}
+
+// After a bill was paid from another account, ask once whether it always is.
+function fundingOffers() {
+  return view.dashboard.funding_offers.map(({id, name}) => {
+    const choice = (operation, label, spoken) => `<button type="button" class="button link small" data-command="funding-offer" data-id="${h(id)}"
+      data-operation="${operation}" data-key="${h(`funding:${operation}:${id}`)}" aria-label="${h(spoken)}"${quickPending.has(id) ? ' disabled' : ''}>${label}</button>`;
+    return `<div class="budget-line"><span>Do you always pay ${h(name)} from another account?</span><span>
+      ${choice('always', 'Yes, from now on', `Yes, always pay ${name} from another account`)}
+      ${choice('once', 'No, just this time', `No, ${name} was paid from another account just this time`)}</span></div>`;
+  }).join('');
+}
+
+// Part or all of a bill that another account paid. The paycheck total leaves it out, so the row says why.
+const elsewhereNote = row => !row.elsewhere ? '' :
+  `<div class="meta">${row.settled && !row.skipped && row.elsewhere === row.paid ? 'Paid' : money(row.elsewhere)} from another account</div>`;
 
 // A charge that could be a logged payment under a name FinCom doesn't know, such as a lender that changed its name.
 function likelyMatch(id, payment, name, {amount, date, text}) {
@@ -379,10 +430,11 @@ async function answerBank(row, operation, control) {
     queueRowAction(control, 'quick-item', {id: row.id, operation: 'paid', amount: found.amount, date: found.date, bank: found.ref},
       `${row.name}: ${money(found.amount)} marked paid on ${dateLabel(found.date)}, as your bank shows.`, stamped);
   }
-  if (operation === 'drafted') {
+  if (operation === 'drafted' || operation === 'elsewhere') {
     const date = row.due_on || row.planned_on;
-    queueRowAction(control, 'quick-item', {id: row.id, operation: 'paid', amount: row.assumed, date},
-      `${row.name}: ${money(row.assumed)} marked paid on ${dateLabel(date)}.`, stamped);
+    const source = operation === 'elsewhere' ? 'other' : 'spending';
+    queueRowAction(control, 'quick-item', {id: row.id, operation: 'paid', amount: row.assumed, date, source},
+      `${row.name}: ${money(row.assumed)} marked paid on ${dateLabel(date)}${source === 'other' ? ' from another account' : ''}.`, stamped);
   }
   if (operation === 'failed') {
     queueRowAction(control, 'item', {id: row.id, planned_on: row.planned_on, due_on: row.due_on, planned: row.planned, minimum: row.minimum,
@@ -408,6 +460,14 @@ document.addEventListener('toggle', event => {
 document.addEventListener('click', event => {
   const control = event.target.closest('[data-command]');
   if (control?.dataset.command === 'deposit') answerDeposit(control.dataset.id, control.dataset.operation, control);
+  if (control?.dataset.command === 'payment-source') changeSource(control.dataset, control);
+  if (control?.dataset.command === 'funding-offer') {
+    const {id, operation} = control.dataset;
+    const {name} = view.dashboard.funding_offers.find(row => row.id === id);
+    queueRowAction(control, 'funding-offer', {id, operation}, operation === 'always' ?
+      `${name} is paid from another account from now on. Change that under Funding in Bill directory.` : `${name} still comes from ${view.state.settings.account}.`);
+    focusAfterAnswer();
+  }
   if (control?.dataset.command === 'likely-match') answerLikely(control.dataset, control);
   if (control?.dataset.command === 'match-bill') {
     const {id, operation} = control.dataset;

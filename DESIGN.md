@@ -132,7 +132,7 @@ Dashed means FinCom assumed it. Only a stamp the person just caused animates.
 When the bank shows something about a row, put one `.bank-match` note under the amount box or stamp, built by `bankNote()`.
 
 - **Payment found:** green text with the amount, the date, and the bank's own description, so people can judge the match. On an unpaid row the amount box is already filled with the bank's amount, and **Mark paid** confirms it with the bank's date. A dashed Autopay stamp gets a **Confirm** button. **Not this bill** always sits beside it.
-- **Draft not seen:** amber text under the Autopay stamp, with **It was paid** and **It didn’t draft**.
+- **Draft not seen:** amber text under the Autopay stamp, with **It was paid**, **Paid from another account**, and **It didn’t draft**.
 - **Purchases for an expense:** green text with the total, the latest date, how many, and where, built by `spendingNote()`. The amount box holds only what isn't logged yet. A spent budget has a stamp and no box, so it gets a **Log** button with the amount.
 - **Extra deposit:** a `.hero-note` line in the payment window, built by `depositNotes()`, with **Count it** and **Leave out**. A counted deposit stays visible as "Includes $…", with **Don’t count it**, so the total always explains itself.
 - **Logged payment under another name:** the same note inside its row in `unclearedList()`, built by `likelyMatch()`. It asks "Could this be it?", with **Yes, that’s it** and **No**, and opens the list. Apart from a check or spending logged on an expense, an equal amount is never enough to clear a payment without asking.
@@ -169,13 +169,19 @@ When two records share a value, such as a debt and its bill, show the same value
 
 `balanceFlags()` shows a `.budget-line` on Overview and the Debt tracker for a card that owes money with nothing planned: "Card: $… owed, nothing planned". It states the fact and doesn't call it a mistake, because nothing may be due. It always offers both answers, **Plan a payoff** and **Nothing due**.
 
+### Money from another account
+
+A payment from another account settles its bill, but it doesn't use up the paycheck or the spending account. `sourceButton()` says so on one payment and takes it back, in `unclearedList()` and in the payment history. The bill's row says "Paid from another account" under the stamp, or how much came from there when it's only part, because the pay period total leaves the money out.
+
+`fundingOffers()` then asks once, in a `.budget-line`, whether the bill is always paid that way: **Yes, from now on** and **No, just this time**. An answer about one payment must never change a bill without asking. After an answer, `focusAfterAnswer()` moves the keyboard on, because the button is gone.
+
 ### Surprises
 
 Something FinCom noticed that no row on the page stands for goes in the **Surprises** panel on Spending, as an `.insight` card. The heading says what happened, with the amount. The line below gives the evidence: the amounts, the dates, and the account. It has at most one action and a way to dismiss it for good. Overview only says how many there are, in a `.budget-line` with a link. Show nothing that is only a guess, because a false alarm makes people ignore the next one.
 
 ### Cash until payday
 
-`cashPanel()` on Overview uses `.mini-metrics` as a sum that reads left to right: the balance, what's still to come off it, and what's left. Every amount that changes the answer gets its own figure. A badge gives the verdict in words. Anything left out of the sum is named in the note below it. An old balance shows no answer, only a way to update it. Payments the bank hasn't shown are listed in `unclearedList()`, each with **It cleared**. The list opens by itself when one is late or has a possible match. An unpaid one-time item from an earlier pay period gets a `.budget-line` with **Show**.
+`cashPanel()` on Overview uses `.mini-metrics` as a sum that reads left to right: the balance, what's still to come off it, and what's left. Every amount that changes the answer gets its own figure. A badge gives the verdict in words. Anything left out of the sum is named in the note below it. An old balance shows no answer, only a way to update it. Payments the bank hasn't shown are listed in `unclearedList()`, each with **It cleared** and **Paid from another account**. The list opens by itself when one is late or has a possible match. An unpaid one-time item from an earlier pay period gets a `.budget-line` with **Show**.
 
 ### Shortfall warning
 

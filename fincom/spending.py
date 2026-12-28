@@ -92,10 +92,12 @@ def spent_by_occurrence(state, rows, today):
                 continue
             bought = [item for item in mine if start.isoformat() <= item['date'] < end.isoformat()]
             seen = sum(item['amount'] for item in bought)
-            if seen <= row['paid']:
+            # Spending logged from another account isn't among these purchases.
+            logged = row['paid'] - row['elsewhere']
+            if seen <= logged:
                 continue
             names = sorted({label(item['payee']) for item in bought})
-            result[row['id']] = {'amount': seen - row['paid'], 'seen': seen, 'count': sum(item['amount'] > 0 for item in bought),
+            result[row['id']] = {'amount': seen - logged, 'seen': seen, 'count': sum(item['amount'] > 0 for item in bought),
                                  'date': min(max(item['date'] for item in bought), today.isoformat()), 'payees': names,
                                  'period': period_index(settings, date.fromisoformat(row['scheduled_on']))}
     return result

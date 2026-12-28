@@ -8,11 +8,12 @@ from datetime import date, datetime, timedelta
 from json import dumps, loads
 from uuid import uuid4
 
-from .planning import (budget_offer, decorate, estimate, payday, period_index, saved_payment_rows, schedule,
-                       scheduled_date)
+from .planning import (budget_offer, decorate, estimate, funding_offers, payday, period_index, saved_payment_rows,
+                       schedule, scheduled_date)
 
 
-SCOPES = ('paycheck', 'external', 'payroll')
+# What pays for something: the paycheck, another account of the person's own, something FinCom doesn't count, or payroll.
+SCOPES = ('paycheck', 'other', 'external', 'payroll')
 KINDS = ('revolving', 'installment', 'secured', 'other')
 INCOME_KINDS = ('contract', 'bonus')
 
@@ -340,19 +341,60 @@ def save_bill(state, payload, today, expense=False):
 
 def follow_bill(state, old, new, today):
     """Move upcoming payments along with their bill, except amounts the person set for one payment."""
-    start = payday(state['settings'], period_index(state['settings'], today)).isoformat()
+    settings = state['settings']
+    start = payday(settings, period_index(settings, today)).isoformat()
     changes = {'planned': (estimate(old), estimate(new)), 'minimum': (old['minimum'], new['minimum'])}
     # A payment split into several entries was divided by hand.
     entries = Counter(item['due_on'] for item in state['items'] if item['bill_id'] == new['id'] and not item.get('plan_removed'))
     for item in state['items']:
-        if (item['bill_id'] != new['id'] or scheduled_date(item) < start or item['payments'] or item.get('own_amounts')
-                or item['due_on'] and entries[item['due_on']] > 1
+        if item['bill_id'] != new['id']:
+            continue
+        # Which account pays has nothing to do with the amounts, so a payment that keeps its own still follows.
+        if old['scope'] != new['scope']:
+            follow_funding(settings, item, old['scope'], new['scope'], start, today)
+        if (scheduled_date(item) < start or item['payments'] or item.get('own_amounts') or item['due_on'] and entries[item['due_on']] > 1
                 or item.get('plan_removed') or item.get('expense_closed')):
             continue
         for field, (before, after) in changes.items():
             if before != after and item[field] == before:
                 item[field] = after
                 item.pop('verified_on', None)
+
+
+def follow_funding(settings, item, before, scope, start, today):
+    # An imported entry can have its own payer, such as someone else's half of the rent.
+    if item['scope'] != before and '@' not in item['id']:
+        item['own_funding'] = True
+    # A paycheck payment is placed by the earlier of its dates. Any other one is upcoming until it's due.
+    when = scheduled_date(item) if item['scope'] == 'paycheck' else item['due_on'] or item['planned_on']
+    if when >= start and not item.get('own_funding'):
+        change_funding(settings, item, scope, start, today)
+
+
+def rejoin_bill(state, item, today):
+    """A paid entry stays behind when its bill's funding changes. Without that payment, it follows after all."""
+    bill = next((bill for bill in state['bills'] if bill['id'] == item['bill_id']), None)
+    if bill and item['scope'] != bill['scope'] and '@' in item['id']:
+        settings = state['settings']
+        start = payday(settings, period_index(settings, today)).isoformat()
+        follow_funding(settings, item, item['scope'], bill['scope'], start, today)
+
+
+def change_funding(settings, item, scope, start, today):
+    """Move what's still unpaid to another source. Payments already made keep the account they came from."""
+    if item['payments']:
+        if decorate({**item, 'duplicate': False}, today)['settled']:
+            return
+        if item['scope'] == 'other':
+            for payment in item['payments']:
+                payment.update(elsewhere_on=payment.get('elsewhere_on') or today.isoformat(), keep_funding=True)
+        # A payment from the spending account has to stay in its totals, and the rest can't be split off.
+        elif not all(payment.get('elsewhere_on') for payment in item['payments']):
+            return
+    item['scope'] = scope
+    if scope == 'paycheck' and item['due_on'] and item['planned_on'] < start:
+        # The same date a payment gets when nothing was saved for it.
+        item['planned_on'] = payday(settings, period_index(settings, date.fromisoformat(item['due_on']))).isoformat()
 
 
 def frequency(bill):
@@ -636,6 +678,37 @@ def change_deposit(state, payload, today):
                               'amount': integer(payload.get('amount'), 'deposit amount', minimum=1, optional=False)})
 
 
+def set_source(payment, source, today):
+    """Record whether a payment came from the spending account or from another one."""
+    payment.pop('elsewhere_on', None)
+    payment.pop('keep_funding', None)
+    if choice(source, ('spending', 'other'), 'payment source') == 'other':
+        payment['elsewhere_on'] = today.isoformat()
+        payment.pop('cleared', None)
+
+
+def change_source(state, payload, today):
+    item = get_item(state, payload.get('id'))
+    payment = find(item['payments'], payload.get('payment_id'))
+    if item['scope'] != 'paycheck' or bool(payment.get('elsewhere_on')) == (payload.get('source') == 'other'):
+        raise ValueError('That payment changed. Reload to see the latest.')
+    set_source(payment, payload.get('source'), today)
+
+
+def answer_funding_offer(state, payload, today):
+    """After a payment from another account: the bill always comes from there, or it was only this once."""
+    operation = choice(payload.get('operation'), ('always', 'once'), 'funding choice')
+    offer = next((offer for offer in funding_offers(state, today) if offer['id'] == payload.get('id')), None)
+    if not offer:
+        raise ValueError('That question was already answered. Reload to see the latest.')
+    if operation == 'always':
+        save_bill(state, {**find(state['bills'], offer['bill_id']), 'scope': 'other'}, today)
+    for item in state['items']:
+        for payment in item['payments']:
+            if item['bill_id'] == offer['bill_id'] and payment.get('elsewhere_on'):
+                payment['keep_funding'] = True
+
+
 def log_payment(state, payload, today, quick=False, settles=False):
     item = get_item(state, payload.get('id'))
     if item.get('plan_removed'):
@@ -654,6 +727,7 @@ def log_payment(state, payload, today, quick=False, settles=False):
         event['quick'] = True
     if settles:
         event['settles'] = True
+    set_source(event, payload.get('source') or 'spending', today)
     if payload.get('bank') is not None:
         event['bank'] = bank_reference(state, payload['bank'])
     item.pop('skipped_on', None)
@@ -688,7 +762,7 @@ def quick_item(state, payload, today):
         amount = integer(payload.get('amount'), 'payment amount', minimum=1, optional=False)
         covers_minimum = row['paid'] + amount >= (item['minimum'] or 0)
         log_payment(state, {'id': identifier, 'amount': amount, 'date': payload.get('date') or today.isoformat(),
-                            'bank': payload.get('bank')},
+                            'bank': payload.get('bank'), 'source': payload.get('source')},
                     today, quick=True, settles=covers_minimum and not item.get('expense'))
     elif request == 'skip':
         if item.get('expense'):
@@ -704,6 +778,7 @@ def quick_item(state, payload, today):
         if not event.get('quick') or event['id'] != payload.get('payment_id'):
             raise ValueError('Open Details to review the latest payment.')
         item['payments'].pop()
+        rejoin_bill(state, item, today)
     drop_unused_quick_item(state, item)
 
 
@@ -879,17 +954,21 @@ def mutate(state, action, payload, today):
         case 'payment-cleared':
             # For money that left some other way, so Cash until payday stops waiting for it.
             payment = find(get_item(state, payload.get('id'))['payments'], payload.get('payment_id'))
-            if payment.get('bank') or payment.get('cleared'):
+            # A payment the card shows arriving has a reference, but it can still be on its way out of the spending account.
+            if payment.get('cleared') or payment.get('elsewhere_on') or payment.get('bank') and payload.get('bank') is not None:
                 raise ValueError('That payment already cleared. Reload to see the latest.')
             if payload.get('bank') is None:
                 payment['cleared'] = True
             else:
                 # The bank showed it under another name. Keeping the reference teaches FinCom that name.
                 payment['bank'] = bank_reference(state, payload['bank'])
+        case 'payment-source': change_source(state, payload, today)
+        case 'funding-offer': answer_funding_offer(state, payload, today)
         case 'undo-payment':
             item = get_item(state, payload.get('id'))
             event = find(item['payments'], payload.get('payment_id'))
             item['payments'].remove(event)
+            rejoin_bill(state, item, today)
             drop_unused_quick_item(state, item)
         case 'expense-close':
             item = get_item(state, payload.get('id'))

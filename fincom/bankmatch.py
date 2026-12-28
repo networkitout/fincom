@@ -93,12 +93,21 @@ def payments_seen(state, transactions, links):
         debt = debts[event['debt']]
         name = words(debt['name']) | words(bills.get(debt['bill_id'], {}).get('name', ''))
         near = [other for other in out if other['amount'] == event['amount']
-                and abs(days_apart(other['date'], event['date'])) <= PAIR_DAYS]
+                and abs(days_apart(other['date'], event['date'])) <= PAIR_DAYS
+                and (shared(name, other['words']) or not arrived_from_elsewhere(state, bills.get(debt['bill_id']), event))]
         if near:
             other = min(near, key=lambda row: (not shared(name, row['words']), abs(days_apart(row['date'], event['date']))))
             out.remove(other)
             event.update(refs=event['refs'] | other['refs'], date=other['date'], text=other['text'], words=other['words'], spent=True)
     return sorted(out + arrived, key=lambda event: event['date'])
+
+
+def arrived_from_elsewhere(state, bill, event):
+    """Whether another account made this payment to a debt, so an equal charge on the spending account is a coincidence."""
+    return bool(bill) and (bill['scope'] == 'other' or any(
+        payment.get('elsewhere_on') and payment['amount'] == event['amount']
+        and abs(days_apart(event['date'], payment['date'])) <= LIKELY_DAYS
+        for item in state['items'] if item['bill_id'] == bill['id'] for payment in item['payments']))
 
 
 class Matcher:
@@ -157,6 +166,11 @@ def recorded_payments(state):
                    'amount': payment['paid'], 'loan': True, 'expense': False}
 
 
+def from_elsewhere(payment):
+    """Whether another account paid, so no charge on the spending account can be this payment."""
+    return bool(payment.get('elsewhere_on')) or payment.get('scope') == 'other'
+
+
 def is_check(event):
     return bool(CHECK.search(event['text'].upper()))
 
@@ -177,6 +191,8 @@ def settle_recorded(state, matcher):
 
     for payment in recorded_payments(state):
         event = next((event for event in free if payment.get('bank') in event['refs']), None)
+        if event and event['spent'] and not event['debt'] and from_elsewhere(payment):
+            continue
         if event:
             matcher.learn(payment['bill'], event)
             take(payment, event)
@@ -186,6 +202,8 @@ def settle_recorded(state, matcher):
     def fits(payment, event, same_amount, same_payee):
         after = days_apart(event['date'], payment['date'])
         apart = abs(after)
+        if from_elsewhere(payment) and event['spent'] and not event['debt']:
+            return False
         if same_amount and event['amount'] != payment['amount']:
             return False
         if payment.get('loan'):
@@ -221,7 +239,7 @@ def likely_matches(matcher, waiting, free, rows, dismissed):
     def belongs_to_a_bill(payment, event):
         """An unpaid bill comes first when the bank names it for a similar amount, or when only its amount is exact."""
         for row in rows:
-            result = row['id'] != payment['item'] and score(matcher, event, row)
+            result = row['id'] != payment['item'] and row['scope'] == 'paycheck' and score(matcher, event, row)
             if not result:
                 continue
             amounts = bill_amounts(row)
@@ -318,10 +336,13 @@ def review(state, transactions, links, today, synced, dismissed=(), everyday=lam
             planned.update(dict.fromkeys(event['refs'], matcher.debt_bills.get(event['debt'])))
     rows = [decorate(row, today) for row in schedule(state, today - timedelta(days=CHECK_DAYS), today + timedelta(days=EARLY + 1))]
     oldest = (today - timedelta(days=LOOK_BACK)).isoformat()
-    rows = [row for row in rows if (row['scheduled_on'] >= oldest or not row['bill_id']) and row['scope'] == 'paycheck' and not row.get('expense') and not row.get('plan_removed')
+    debts = {debt['bill_id']: f"debt:{debt['id']}" for debt in state['debts'] if debt['bill_id']}
+    # A bill paid from another account can still be seen arriving at its linked debt.
+    watched = lambda row: row['scope'] == 'paycheck' or row['scope'] == 'other' and row['bill_id'] in debts
+    rows = [row for row in rows if (row['scheduled_on'] >= oldest or not row['bill_id']) and watched(row) and not row.get('expense') and not row.get('plan_removed')
             and not row['duplicate'] and not row['skipped'] and (row['assumed'] or not row['settled'])]
     # Ask only about payments that Cash until payday lists. One marked cleared still keeps its charge, so no other bill takes it.
-    asking = [payment for payment in waiting if not payment['expense'] and not payment.get('loan') and payment['scope'] == 'paycheck'
+    asking = [payment for payment in waiting if not payment['expense'] and not payment.get('loan') and payment['scope'] == 'paycheck' and not from_elsewhere(payment)
               and 'spending' in first and payment['date'] >= waits_since(first['spending'], today)]
     likely = likely_matches(matcher, asking, free, rows, dismissed)
     free = [event for event in free if event not in likely.values()]
@@ -329,7 +350,7 @@ def review(state, transactions, links, today, synced, dismissed=(), everyday=lam
     pairs = []
     for number, event in enumerate(free):
         for row in rows:
-            if any((ref, row['id']) in dismissed for ref in event['refs']):
+            if any((ref, row['id']) in dismissed for ref in event['refs']) or row['scope'] == 'other' and not event['debt']:
                 continue
             result = score(matcher, event, row)
             if result:
@@ -348,11 +369,11 @@ def review(state, transactions, links, today, synced, dismissed=(), everyday=lam
         found[row['id']] = {'ref': min(event['refs']), 'date': min(event['date'], today.isoformat()), 'amount': event['amount'],
                             'text': event['text'], 'spent': event['spent'],
                             'period': period_index(state['settings'], date.fromisoformat(row['scheduled_on']))}
-    debts = {debt['bill_id']: f"debt:{debt['id']}" for debt in state['debts'] if debt['bill_id']}
     missing = {}
     for row in rows:
         due = row['due_on'] or row['planned_on']
-        starts = [first[target] for target in ('spending', debts.get(row['bill_id'])) if target in first]
+        sources = ('spending', debts.get(row['bill_id'])) if row['scope'] == 'paycheck' else (debts[row['bill_id']],)
+        starts = [first[target] for target in sources if target in first]
         if (row['assumed'] and row['id'] not in found and starts and days_apart(due, min(starts)) >= 3
                 and days_apart(synced.isoformat(), due) >= DRAFT_GRACE):
             missing[row['id']] = {'period': period_index(state['settings'], date.fromisoformat(row['scheduled_on']))}

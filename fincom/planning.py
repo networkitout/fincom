@@ -152,7 +152,7 @@ def generated_payment_rows(state, bills, start, end):
             if bill['due_day'] and bill['planned_day'] and bill['scope'] != 'payroll':
                 candidate = month_day(scheduled, bill['planned_day'])
                 floor = payday(settings, period_index(settings, scheduled))
-                planned = max(floor, min(candidate, scheduled)) if bill['scope'] == 'paycheck' else candidate
+                planned = max(floor, min(candidate, scheduled)) if bill['scope'] in OWN_DEBT else candidate
             row = {
                 'id': f"{bill['id']}@{cycle}", 'bill_id': bill['id'], 'name': bill['name'],
                 'category': bill['category'], 'scope': bill['scope'], 'autopay': bill['autopay'],
@@ -192,6 +192,7 @@ def schedule(state, start, end):
 
 def decorate(row, today):
     paid = sum(payment['amount'] for payment in row['payments'])
+    row = {**row, 'elsewhere': sum(payment['amount'] for payment in row['payments'] if payment.get('elsewhere_on'))}
     if row.get('plan_removed'):
         return {**row, 'paid': paid, 'assumed': 0, 'skipped': None, 'remaining': 0, 'remaining_min': None,
                 'plan_gap': 0, 'status': 'Plan removed', 'settled': True, 'needs_review': False}
@@ -251,6 +252,15 @@ def decorate(row, today):
             'can_verify': can_verify}
 
 
+# Debts the person pays off, whichever of their accounts the money comes from.
+OWN_DEBT = ('paycheck', 'other')
+
+
+def from_paycheck(row):
+    """What a row takes from the paycheck. Money from another account pays the bill but doesn't use up the deposit."""
+    return row['paid'] - row['elsewhere'] + row['assumed'] + row['remaining']
+
+
 NEXT_DUE_DAYS = 62      # far enough ahead to reach the next monthly due date
 
 
@@ -261,7 +271,7 @@ def unplanned_balances(state, today):
     found = []
     for debt in state['debts']:
         balance = latest_balance(debt)
-        if not debt['active'] or debt['scope'] != 'paycheck' or not debt['bill_id'] or not balance.get('amount'):
+        if not debt['active'] or debt['scope'] not in OWN_DEBT or not debt['bill_id'] or not balance.get('amount'):
             continue
         paid = sum(payment['amount'] for item in state['items'] if item['bill_id'] == debt['bill_id']
                    for payment in item['payments'] if payment['date'] >= balance['date'])
@@ -306,6 +316,18 @@ def budget_offer(state, row, today):
     return {'amount': amount, 'current': current}
 
 
+def funding_offers(state, today):
+    """Bills just paid from another account, to ask whether they always are. One question for each bill."""
+    recent = (today - timedelta(days=OFFER_DAYS)).isoformat()
+    bills = {bill['id']: bill['name'] for bill in state['bills'] if bill['active'] and bill['scope'] == 'paycheck' and not bill.get('expense')}
+    offers = {}
+    for item in state['items']:
+        for payment in item['payments']:
+            if item['bill_id'] in bills and (payment.get('elsewhere_on') or '') >= recent and not payment.get('keep_funding'):
+                offers[item['bill_id']] = {'id': item['id'], 'bill_id': item['bill_id'], 'name': bills[item['bill_id']]}
+    return list(offers.values())
+
+
 def period(state, index, rows, today):
     settings = state['settings']
     start = payday(settings, index)
@@ -318,12 +340,12 @@ def period(state, index, rows, today):
     items = [decorate(row, today) for row in rows if start.isoformat() <= row['scheduled_on'] < end.isoformat()]
     own = [row for row in items if row['scope'] == 'paycheck']
     expenses = [row for row in own if row.get('expense')]
-    accounted = sum(row['paid'] + row['assumed'] + row['remaining'] for row in own)
+    accounted = sum(map(from_paycheck, own))
     return {
         'index': index, 'nominal': nominal.isoformat(), 'start': start.isoformat(),
         'end': end.isoformat(), 'income': income, 'paycheck': paycheck, 'deposits': deposits, 'outflow': accounted,
         'remaining': sum(row['remaining'] for row in own),
-        'paid': sum(row['paid'] for row in own),
+        'paid': sum(row['paid'] - row['elsewhere'] for row in own),
         'assumed': sum(row['assumed'] for row in own),
         'expense_budget': sum(row['planned'] or 0 for row in expenses if not row.get('plan_removed')),
         'expense_spent': sum(row['paid'] for row in expenses),
@@ -337,7 +359,7 @@ def period(state, index, rows, today):
 
 def tracked_cards(state):
     return [debt for debt in state['debts']
-            if debt['active'] and debt['kind'] == 'revolving' and debt['scope'] == 'paycheck']
+            if debt['active'] and debt['kind'] == 'revolving' and debt['scope'] in OWN_DEBT]
 
 
 def debt_summary(state, today):
@@ -392,7 +414,8 @@ def dashboard(state, today, index=None):
                 overdue.append(item)
     return {'selected': periods[1], 'periods': [summary(p) for p in periods],
             'upcoming_index': upcoming, 'active_index': active, 'overdue': overdue,
-            'debt': debt_summary(state, today), 'unplanned': unplanned_balances(state, today)}
+            'debt': debt_summary(state, today), 'unplanned': unplanned_balances(state, today),
+            'funding_offers': funding_offers(state, today)}
 
 
 CASH_FRESH_DAYS = 7
@@ -456,7 +479,7 @@ def cash_outlook(state, today, bank=None):
     waiting_for = [
         {'id': item['id'], 'payment_id': payment['id'], 'name': item['name'], 'amount': payment['amount'], 'date': payment['date']}
         for item in state['items'] if item['scope'] == 'paycheck' for payment in item['payments']
-        if in_flight(payment['date'], bank and payment['id'] in bank['cleared'], item.get('expense'))]
+        if not payment.get('elsewhere_on') and in_flight(payment['date'], bank and payment['id'] in bank['cleared'], item.get('expense'))]
     waiting_for += [
         {'id': row['id'], 'payment_id': None, 'name': row['name'], 'amount': row['assumed'], 'date': row['due_on'] or row['planned_on']}
         for row in rows if row['assumed'] and in_flight(row['due_on'] or row['planned_on'], row['id'] in found, oldest=recent)]
@@ -556,7 +579,7 @@ def projected_load(state, today):
             continue
         slot = period_index(settings, date.fromisoformat(row['scheduled_on'])) - first
         item = decorate(row, today)
-        amount = item['paid'] + item['assumed'] + item['remaining']
+        amount = from_paycheck(item)
         baseline[slot] += amount
         if row.get('expense'):
             expense_outflow[slot] += amount
@@ -669,7 +692,7 @@ def regular_card_payments(state, today, annual_end, target_date):
     # A generated monthly bill may be planned earlier in its due month.
     for row in schedule(linked, today, last + timedelta(days=32)):
         payment_date = scheduled_date(row)
-        if payment_date < today_iso or row['duplicate'] or row['scope'] != 'paycheck':
+        if payment_date < today_iso or row['duplicate'] or row['scope'] not in OWN_DEBT:
             continue
         remaining = decorate(row, today)['remaining']
         if payment_date < annual_end.isoformat():
@@ -783,6 +806,7 @@ def strategy_export(state, today, aliases=True):
              'due_on': row['due_on'], 'planned_on': row['planned_on'], 'scope': row['scope'],
              'minimum': None if row.get('plan_removed') else row['minimum'],
              'planned': None if row.get('plan_removed') else row['planned'], 'logged_paid': row['paid'],
+             'paid_from_other_account': row['elsewhere'],
              'assumed_autopay': row['assumed'],
              'remaining': row['remaining'], 'status': row['status'], 'recurring_expense': row.get('expense', False)}
             for row in entry['items']
@@ -862,7 +886,7 @@ def monthly_extra(settings):
 def payoff_accounts(state, today, include_installment=False):
     """Debts to compare, with their starting balances and the assumptions each one needed."""
     kinds = {'revolving', 'installment'} if include_installment else {'revolving'}
-    debts = [debt for debt in state['debts'] if debt['active'] and debt['scope'] == 'paycheck' and debt['kind'] in kinds]
+    debts = [debt for debt in state['debts'] if debt['active'] and debt['scope'] in OWN_DEBT and debt['kind'] in kinds]
     bills = {bill['id']: bill for bill in state['bills']}
     snapshots = {debt['bill_id']: latest_balance(debt) for debt in debts
                  if debt['bill_id'] and latest_balance(debt).get('amount') is not None}

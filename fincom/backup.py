@@ -191,6 +191,7 @@ def check_workspace(state):
         flag(row.get('expense', False))
         flag(row.get('expense_closed', False))
         flag(row.get('own_amounts', False))
+        flag(row.get('own_funding', False))
         flag(row.get('plan_removed', False))
         if flag(row.get('paused_by_archive', False)) and not row.get('plan_removed'):
             raise ValueError
@@ -205,6 +206,8 @@ def check_workspace(state):
             flag(payment.get('keep_budget', False))
             text(payment.get('bank', ''))
             flag(payment.get('cleared', False))
+            optional_day(payment.get('elsewhere_on'))
+            flag(payment.get('keep_funding', False))
         optional_day(row.get('source_payday'))
         if 'cycle' in row:
             cycle = row['cycle']

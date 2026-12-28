@@ -67,6 +67,16 @@ class ClearingTest(TestCase):
         self.bank.state['settings']['cash_as_of'] = today.isoformat()
         return self.bank.cash(today)
 
+    def test_a_charge_that_names_another_card_still_pays_the_card_it_reaches(self):
+        self.bank.bill('Lakeside', 23, 15000)
+        card = self.bank.bill('Sapling', 19, 9000)
+        self.bank.card('Sapling', card)
+        self.bank.spent('2026-12-17', 9000, 'LAKESIDE CARD AUTOPAY')
+        self.bank.rows.append(self.bank.row('Sapling', '2026-12-18', 9000, 'PAYMENT THANK YOU'))
+        self.assertEqual(list(self.bank.found()), [card])
+        self.bank.paid(card, 9000, '2026-12-17')
+        self.assertEqual((self.bank.found(), self.bank.cash()['clearing']), ({}, 0))
+
     def test_a_check_marked_paid_counts_until_it_clears(self):
         item = self.once(50000)
         mutate(self.bank.state, 'quick-item', {'id': item, 'operation': 'paid', 'amount': 50000, 'date': '2026-12-12'}, TODAY)
