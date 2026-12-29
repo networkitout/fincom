@@ -475,9 +475,9 @@ def record(history, observed, amount):
         if latest['date'] == observed:
             return history, False
         if latest.get('source') == SOURCE:
-            # The same balance seen again just moves forward, so history keeps one entry per balance.
-            return sorted([point for point in history if point is not latest] + [{**latest, 'date': observed}],
-                          key=lambda point: point['date']), True
+            # The same balance seen again just moves forward, so history keeps one entry per balance. `since` is when it was first seen.
+            moved = {**latest, 'date': observed, 'since': latest.get('since', latest['date'])}
+            return sorted([point for point in history if point is not latest] + [moved], key=lambda point: point['date']), True
     point = {'date': observed, 'amount': amount, 'source': SOURCE, 'notes': ''}
     return sorted([p for p in history if p['date'] != observed] + [point], key=lambda p: p['date']), True
 

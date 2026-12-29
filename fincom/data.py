@@ -8,8 +8,8 @@ from datetime import date, datetime, timedelta
 from json import dumps, loads
 from uuid import uuid4
 
-from .planning import (budget_offer, decorate, estimate, funding_offers, payday, period_index, saved_payment_rows,
-                       schedule, scheduled_date)
+from .planning import (budget_offer, covered_cycles, decorate, estimate, funding_offers, payday, period_index, recurrence,
+                       saved_payment_rows, schedule, scheduled_date)
 
 
 # What pays for something: the paycheck, another account of the person's own, something FinCom doesn't count, or payroll.
@@ -309,16 +309,23 @@ def save_bill(state, payload, today, expense=False):
             quarterly_from=day(payload.get('quarterly_from'), 'first planned date', optional=False)
             if repeats == 'quarterly' else None,
         )
+    current = payday(state['settings'], period_index(state['settings'], today))
+    for key in ('every_two_weeks_from', 'quarterly_from'):
+        if values.get(key) and values[key] != old.get(key):
+            # A first planned date from earlier in this pay period counts.
+            values['starts_on'] = min(values['starts_on'], max(values[key], current.isoformat()))
     schedule_fields = ('scope', 'due_day', 'planned_day', 'minimum', 'typical', 'active',
                        'every_two_weeks_from', 'quarterly_from')
     if old and any(old.get(key) != values.get(key) for key in schedule_fields):
-        closed_before = payday(state['settings'], period_index(state['settings'], today))
+        closed_before = current
         if old['active'] and not values['active']:
             closed_before = today
         saved_ids = {item['id'] for item in state['items']}
         for row in schedule(state, date.fromisoformat(old['starts_on']), closed_before):
             if row['bill_id'] == identifier and row['id'] not in saved_ids:
                 freeze_item(state, row, 'Estimate')
+        if values['active']:
+            keep_finished_periods(state, values, current)
     if old and old['active'] != values['active']:
         if values['active']:
             values['starts_on'] = max(values['starts_on'], today.isoformat())
@@ -337,6 +344,24 @@ def save_bill(state, payload, today, expense=False):
             debt['scope'] = values['scope']
             if old and old['typical'] != values['typical']:
                 debt['regular'] = None
+
+
+def keep_finished_periods(state, new, current):
+    """Start a bill's new dates in the current pay period. Earlier payments are saved by now."""
+    month_ago = current - timedelta(days=31)
+    # When this month's new date has already gone by in a finished pay period, the payment still to come keeps its old one.
+    passed = {f"{new['id']}@{cycle}" for cycle, _ in recurrence({**new, 'starts_on': month_ago.isoformat()}, month_ago, current)}
+    saved_ids = {item['id'] for item in state['items']}
+    for row in schedule(state, current, current + timedelta(days=31)):
+        if row['id'] in passed - saved_ids:
+            freeze_item(state, row, 'Estimate')
+    covered = covered_cycles(state['items'], {new['id']: new})
+    if any((new['id'], cycle) not in covered for cycle, _ in recurrence(new, date.min, current)):
+        new['starts_on'] = max(new['starts_on'], current.isoformat())
+    for item in state['items']:
+        # Without its payment, a saved entry gives way to the schedule, which no longer has that date.
+        if item['bill_id'] == new['id'] and (scheduled_date(item) < current.isoformat() or item['id'] in passed):
+            item.pop('quick_snapshot', None)
 
 
 def follow_bill(state, old, new, today):

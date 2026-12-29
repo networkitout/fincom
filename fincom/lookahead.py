@@ -3,7 +3,7 @@
 Two answers sit side by side, because they aren't equally certain: what's left if spending keeps to its budgets, and what's
 left at the pace of recent pay periods. Nothing here changes the workspace.
 """
-from datetime import date, timedelta
+from datetime import date
 
 from .planning import left_to_pay, payday, period, schedule
 from .spending import CYCLE_DAYS, frequency
@@ -29,13 +29,6 @@ def still_to_spend(cash, usual, today):
     days = (end - start).days
     pace = usual['amount'] * min(days, (end - today).days + POSTING_DAYS) // days
     return min(max(0, usual['amount'] - so_far), pace)
-
-
-def paid_early(cash, paycheck, deposits):
-    """Whether the next paycheck is already in the balance, because it can arrive up to three days before payday."""
-    until = date.fromisoformat(cash['until'])
-    earliest = max(date.fromisoformat(cash['start']) + timedelta(days=1), until - timedelta(days=3)).isoformat()
-    return bool(paycheck) and any(row['amount'] * 2 >= paycheck and earliest <= row['date'] < cash['until'] for row in deposits)
 
 
 def look_ahead(state, today, cash, seen, shown=None):
@@ -75,8 +68,8 @@ def look_ahead(state, today, cash, seen, shown=None):
                 amount = left_to_pay(row, found, {})
                 budgets, bills = (budgets + amount, bills) if row.get('expense') else (budgets, bills + amount)
         totals['income'] += ahead['income']
-        if number == index + 1 and paid_early(cash, ahead['paycheck'], seen.get('deposits', [])):
-            totals['income'] -= ahead['paycheck']
+        if number in seen.get('paychecks', ()):
+            totals['income'] -= ahead['paycheck']       # It came early, so the balance already has it.
         totals['bills'] += bills
         totals['budgets'] += budgets
         if habit is not None:

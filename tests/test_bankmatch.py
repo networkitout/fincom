@@ -44,7 +44,7 @@ class Bank:
                                           'date': day, **extra}, today)
 
     def review(self, today=TODAY, dismissed=()):
-        return review(self.state, self.rows, self.links, today, today, dismissed)
+        return {'paychecks': {}, **review(self.state, self.rows, self.links, today, today, dismissed)}
 
     def found(self, **options):
         return {key.split('@')[0]: (row['amount'], row['date']) for key, row in self.review(**options)['found'].items()}
@@ -436,8 +436,6 @@ class CashTest(TestCase):
         self.assertEqual(bank.cash(payday, bank=False)['deposit'], 0)
         self.assertEqual(bank.cash(payday)['deposit'], 200000, 'The bank hasn’t shown it yet.')
         self.assertEqual(bank.cash(date(2026, 12, 29))['deposit'], 0, 'A late deposit isn’t counted on.')
-        bank.rows.append(bank.row('check', '2026-12-25', 198000, 'PAYROLL'))
-        self.assertEqual(bank.cash(payday)['deposit'], 0)
 
     def test_an_old_balance_gives_no_answer(self):
         cash = Bank(as_of='2026-12-14').cash(bank=False)

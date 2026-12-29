@@ -4,6 +4,7 @@ People choose a category or a recurring expense for each payee once, and FinCom 
 changes the workspace.
 """
 import re
+from collections import Counter
 from datetime import date, timedelta
 from hashlib import sha256
 from math import ceil
@@ -19,6 +20,7 @@ CYCLE_DAYS = {'biweekly': 14, 'monthly': 365 / 12, 'quarterly': 365 / 4}
 MONTH = range(25, 37)       # days between monthly charges, with room for weekends
 CURRENT_DAYS = 40           # a charge older than this has stopped
 PAYDAY_DAYS = 45
+PAY_DAYS = 3                # a paycheck can arrive this many days before or after payday
 MOST_PERIODS = 6            # pay periods that show a habit, without going back to last season
 LEAST_PERIODS = 2
 TO_A_LENDER = re.compile(r'\b(CREDIT ?CARD|LOAN|LENDING|MORTGAGE)\b')
@@ -263,27 +265,54 @@ def arrivals(transactions, links):
             yield {'date': row['date'], 'amount': amount, 'text': row['text'], 'ref': reference(row['account'], row['id'])}
 
 
-def paychecks(state, deposits, first, today):
-    """What arrived around each payday since the history began, latest first. The next payday is included, because pay can
-    come early."""
+def slack(expected):
+    """How far off a paycheck can be and still be what was expected."""
+    return max(500, expected / 100)
+
+
+def around_payday(settings, index):
+    """The first and last day that a paycheck can arrive. When paydays are close together, they share the days between them."""
+    before, when, after = (payday(settings, index + step) for step in (-1, 0, 1))
+    return (when - timedelta(days=min(PAY_DAYS, (when - before).days // 2)),
+            when + timedelta(days=min(PAY_DAYS, ((after - when).days - 1) // 2)))
+
+
+def paychecks(state, deposits, since, today):
+    """What arrived around each payday, latest first. The next payday is included, because pay can come early.
+
+    Any large deposit can land near payday, such as money moved from savings, so the payer matters more than the amount.
+    """
     settings = state['settings']
-    if not settings['income'] or 'spending' not in first:
-        return []
-    found = []
-    index = period_index(settings, today) + 1
-    while (when := payday(settings, index)) >= date.fromisoformat(first['spending']) + timedelta(days=3):
+    counted = {row['bank'] for row in state.get('deposits', [])}
+    current = period_index(settings, today)
+    index, windows = current + 1, []
+    while index >= current or payday(settings, index) >= since + timedelta(days=PAY_DAYS):
         nominal = date.fromisoformat(settings['anchor']) + timedelta(days=index * settings['cadence'])
         expected = settings['overrides'].get(nominal.isoformat(), {}).get('income', settings['income'])
         if expected:
+            earliest, latest = (when.isoformat() for when in around_payday(settings, index))
             # A paycheck can be split into several deposits from the same employer.
             near = {}
             for row in deposits:
-                if -3 <= days_apart(row['date'], when.isoformat()) <= 2:
-                    near.setdefault(payee(row['text']), []).append(row)
-            totals = [(sum(row['amount'] for row in arrived), {row['ref'] for row in arrived}) for arrived in near.values()]
-            amount, refs = min(totals, key=lambda total: abs(total[0] - expected), default=(0, set()))
-            found.append((index, when, expected, amount, refs))
+                if earliest <= row['date'] <= latest and row['ref'] not in counted:
+                    near.setdefault((payee(row['text']), bool(TRANSFER.search(row['text'].upper()))), []).append(row)
+            windows.append((index, expected, {payer: (sum(row['amount'] for row in rows), {row['ref'] for row in rows}) for payer, rows in near.items()}))
         index -= 1
+
+    as_expected = lambda amount, expected: abs(amount - expected) <= slack(expected)
+    times = Counter(payer for _, expected, near in windows for payer, (amount, _) in near.items() if as_expected(amount, expected))
+    # One transfer for the right amount could be a coincidence. Twice is how someone gets paid.
+    employers = {payer for payer, count in times.items() if count > 1 or not payer[1]}
+
+    def could_be_pay(payer, amount, expected):
+        transfer = payer[1]
+        return payer in employers or not transfer and (not employers or as_expected(amount, expected))
+
+    found = []
+    for index, expected, near in windows:
+        totals = [total for payer, total in near.items() if could_be_pay(payer, total[0], expected)]
+        amount, refs = min(totals, key=lambda total: abs(total[0] - expected), default=(0, set()))
+        found.append((index, payday(settings, index), expected, amount, refs))
     return found
 
 
@@ -300,7 +329,6 @@ def extra_deposits(state, deposits, found, dismissed):
 
 
 def paycheck_notices(found, today, synced):
-    slack = lambda expected: max(500, expected / 100)
     # Until one arrives as expected, the pay may go to another account, or the income in Settings may be a guess.
     if not any(abs(expected - amount) <= slack(expected) for _, _, expected, amount, _ in found):
         return
@@ -311,7 +339,7 @@ def paycheck_notices(found, today, synced):
             break
         notice = {'kind': 'paycheck', 'date': when.isoformat(), 'expected': expected, 'period': index}
         if amount * 2 < expected:
-            if (synced - when).days >= 3:
+            if (synced - when).days > PAY_DAYS:
                 yield {**notice, 'amount': None, 'ref': sha256(f'missing {when}'.encode()).hexdigest()[:16]}
         elif expected - amount > slack(expected):
             yield {**notice, 'amount': amount, 'ref': min(refs)}
@@ -336,7 +364,10 @@ def analyze(state, transactions, links, today, synced, seen, sorting, dismissed=
             target = links[row['account']]['target']
             first[target] = min(first.get(target, row['date']), row['date'])
     deposits = list(arrivals(transactions, links))
-    paid = paychecks(state, deposits, first, today)
+    since = date.fromisoformat(first['spending']) if 'spending' in first else today
+    arrived = paychecks(state, deposits, since, today)
+    # Paydays from before the history can't be judged.
+    paid = [row for row in arrived if row[1] >= since + timedelta(days=PAY_DAYS)] if 'spending' in first else []
     notices = [*paycheck_notices(paid, today, synced),
                *recurring_notices(state, rows, sorting, first, synced)]
     for notice in notices:
@@ -358,6 +389,7 @@ def analyze(state, transactions, links, today, synced, seen, sorting, dismissed=
         'accounts': [{'id': target, 'name': names[target], 'since': since} for target, since in first.items() if target in {'spending', *cards}],
         'expenses': averages(state, bought, first['spending'], synced) if 'spending' in first else [],
         'notices': sorted(notices, key=lambda notice: (order[notice['kind']], -(notice['amount'] or 0))),
+        'paychecks': {index: amount for index, _, expected, amount, _ in arrived if amount * 2 >= expected},
         'extras': extra_deposits(state, deposits, paid, dismissed),
         'usual': usual_spending(state, everyday(state, payees, [row for row in own if row['planned']], seen), first['spending'], synced)
                  if 'spending' in first else None,

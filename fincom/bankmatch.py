@@ -309,7 +309,6 @@ def review(state, transactions, links, today, synced, dismissed=(), everyday=lam
     found     bill occurrences the bank shows a payment for, waiting to be confirmed
     missing   autopay bills counted as paid that the bank hasn't shown
     cleared   recorded payments that have left the spending account
-    deposits  money that arrived in the spending account
     likely    recorded payments the bank may show under another name, waiting to be confirmed: payment id to transaction
               and the bill
     since     the first day of spending account history, or None without any
@@ -319,15 +318,11 @@ def review(state, transactions, links, today, synced, dismissed=(), everyday=lam
     `everyday` says whether a description belongs to a payee the person sorted into an expense.
     """
     first = {}
-    deposits = []
     for row in transactions:
         link = links.get(row['account'])
         if not link:
             continue
         first[link['target']] = min(first.get(link['target'], row['date']), row['date'])
-        amount = -row['amount'] if link['flip'] else row['amount']
-        if link['target'] == 'spending' and amount > 0:
-            deposits.append({'date': row['date'], 'amount': amount})
     matcher = Matcher(state, payments_seen(state, transactions, links))
     free, cleared, planned, waiting = settle_recorded(state, matcher)
     free = [event for event in free if not (event['spent'] and not event['debt'] and everyday(event['text']))]
@@ -378,7 +373,7 @@ def review(state, transactions, links, today, synced, dismissed=(), everyday=lam
                 and days_apart(synced.isoformat(), due) >= DRAFT_GRACE):
             missing[row['id']] = {'period': period_index(state['settings'], date.fromisoformat(row['scheduled_on']))}
     items = {payment['key']: {'item': payment['item'], 'bill': payment['bill']} for payment in waiting if payment['key'] in likely}
-    return {'found': found, 'missing': missing, 'cleared': cleared, 'deposits': deposits, 'since': first.get('spending'), 'synced': synced,
+    return {'found': found, 'missing': missing, 'cleared': cleared, 'since': first.get('spending'), 'synced': synced,
             'planned': planned,
             'likely': {key: {**items[key], 'ref': min(event['refs']), 'date': event['date'], 'amount': event['amount'], 'text': event['text']}
                        for key, event in likely.items()}}

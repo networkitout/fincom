@@ -341,8 +341,9 @@ class ApplyTest(TestCase):
     def test_an_unchanged_balance_moves_forward_instead_of_piling_up(self):
         history = [{'date': '2026-12-20', 'amount': 500, 'source': SOURCE, 'notes': ''}]
         moved, changed = record(history, '2026-12-22', 500)
-        self.assertEqual((moved, changed), ([{'date': '2026-12-22', 'amount': 500, 'source': SOURCE, 'notes': ''}], True))
+        self.assertEqual((moved, changed), ([{'date': '2026-12-22', 'amount': 500, 'source': SOURCE, 'notes': '', 'since': '2026-12-20'}], True))
         self.assertEqual(record(moved, '2026-12-22', 500), (moved, False))
+        self.assertEqual(record(moved, '2026-12-24', 500)[0][0]['since'], '2026-12-20')
         manual = [{'date': '2026-12-20', 'amount': 500, 'source': 'Manual update', 'notes': ''}]
         self.assertEqual(len(record(manual, '2026-12-22', 500)[0]), 2, 'A typed balance stays in history.')
 

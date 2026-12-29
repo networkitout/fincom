@@ -88,6 +88,25 @@ def linked_balances(state):
     return {debt['bill_id']: latest_balance(debt) for debt in state['debts'] if debt['bill_id']}
 
 
+def linked_histories(state):
+    return {debt['bill_id']: sorted(debt['history'], key=lambda point: point['date']) for debt in state['debts'] if debt['bill_id']}
+
+
+def draft_could_empty(row, history):
+    """Whether an autopay bill can have drafted before a zero balance was recorded, rather than having nothing due."""
+    when = row['due_on'] or row['planned_on']
+    if row['autopay'] != 'yes' or not history or when > history[-1]['date']:
+        return False
+    at_zero = lambda point: point['amount'] is not None and point['amount'] <= 0
+    # A synced balance that stays the same moves forward, and `since` keeps the day it was first seen.
+    before = [point for point in history if point.get('since', point['date']) < when]
+    if not before or not at_zero(before[-1]):
+        return True
+    after = history[len(before)] if len(before) < len(history) else before[-1]
+    covered = date.fromisoformat(before[-1]['date']) + timedelta(days=ZERO_BALANCE_DAYS)
+    return not at_zero(after) and when > covered.isoformat()
+
+
 def nothing_due(row, balances):
     """Whether a bill can be skipped: its plan is $0, or the linked account was recently at zero.
 
@@ -109,17 +128,19 @@ def nothing_due(row, balances):
 
 
 def saved_payment_rows(state, bills):
-    balances = linked_balances(state)
+    balances, histories = linked_balances(state), linked_histories(state)
     duplicates = Counter((item['bill_id'], item['due_on']) for item in state['items']
                          if item['bill_id'] and item['due_on'] and not item.get('plan_removed'))
     for item in state['items']:
         bill = bills.get(item['bill_id'])
+        autopay = bill['autopay'] if bill else 'unknown'
         yield {**item, 'scheduled_on': scheduled_date(item),
                'name': bill['name'] if bill else item['name'],
                'category': bill['category'] if bill else item['category'],
-               'autopay': bill['autopay'] if bill else 'unknown',
+               'autopay': autopay,
                'expense': item.get('expense', bool(bill and bill.get('expense'))),
                'nothing_due': nothing_due(item, balances),
+               'may_have_drafted': draft_could_empty({**item, 'autopay': autopay}, histories.get(item['bill_id'], [])),
                'duplicate': not item.get('plan_removed') and duplicates[item['bill_id'], item['due_on']] > 1}
 
 
@@ -140,7 +161,7 @@ def covered_cycles(items, bills):
 
 def generated_payment_rows(state, bills, start, end):
     settings = state['settings']
-    balances = linked_balances(state)
+    balances, histories = linked_balances(state), linked_histories(state)
     covered = covered_cycles(state['items'], bills)
     for bill in bills.values():
         if not bill['active']:
@@ -162,7 +183,8 @@ def generated_payment_rows(state, bills, start, end):
                 'notes': '', 'payments': [], 'covers_cycle': True, 'duplicate': False,
                 'expense': bill.get('expense', False),
             }
-            yield {**row, 'nothing_due': nothing_due(row, balances)}
+            yield {**row, 'nothing_due': nothing_due(row, balances),
+                   'may_have_drafted': draft_could_empty(row, histories.get(bill['id'], []))}
 
 
 def transfer_rows(state, start, end):
@@ -204,16 +226,16 @@ def decorate(row, today):
     flagged = row['source_status'] in {'Needs verification', 'Unconfirmed'}
     draft = row['source_status'] == 'Draft'
     blocked = bool(source_gap or row['duplicate'] or missing_amount)
+    # An autopay bill with nothing logged is assumed to have drafted its planned amount once its date passes.
+    # Flagging the plan (Needs verification) in Details turns the assumption off.
+    drafts = (row.get('autopay') == 'yes' and not row['payments'] and not closed and not row.get('expense')
+              and target > 0 and not blocked and (verified or not (flagged or draft)))
     skipped = None
     if row.get('skipped_on'):
         skipped = 'manual'
-    elif row.get('nothing_due') and not row['payments'] and not closed:
+    elif row.get('nothing_due') and not row['payments'] and not closed and not (drafts and row.get('may_have_drafted')):
         skipped = 'auto'
-    # An autopay bill with nothing logged is assumed to have drafted its planned amount once its date passes.
-    # Flagging the plan (Needs verification) in Details turns the assumption off.
-    autopaid = (row.get('autopay') == 'yes' and not row['payments'] and not closed and not skipped and not row.get('expense')
-                and target > 0 and not blocked and (verified or not (flagged or draft))
-                and (row['due_on'] or row['planned_on']) < today.isoformat())
+    autopaid = drafts and not skipped and (row['due_on'] or row['planned_on']) < today.isoformat()
     assumed = target if autopaid else 0
     remaining_min = max(0, row['minimum'] - paid - assumed) if row['minimum'] is not None else None
     if skipped and remaining_min:
@@ -262,6 +284,7 @@ def from_paycheck(row):
 
 
 NEXT_DUE_DAYS = 62      # far enough ahead to reach the next monthly due date
+PLANNED_DAYS = 62       # how long before its due date a payment can be planned
 
 
 def unplanned_balances(state, today):
@@ -274,7 +297,7 @@ def unplanned_balances(state, today):
         if not debt['active'] or debt['scope'] not in OWN_DEBT or not debt['bill_id'] or not balance.get('amount'):
             continue
         paid = sum(payment['amount'] for item in state['items'] if item['bill_id'] == debt['bill_id']
-                   for payment in item['payments'] if payment['date'] >= balance['date'])
+                   for payment in item['payments'] if payment['date'] > balance['date'])
         owed = balance['amount'] - paid
         waiting = [row for row in rows if row['bill_id'] == debt['bill_id'] and not row['payments'] and not row.get('plan_removed')]
         upcoming = [row for row in waiting if (row['due_on'] or row['planned_on']) >= today.isoformat()]
@@ -442,8 +465,8 @@ def left_to_pay(row, found, bought):
 def cash_outlook(state, today, bank=None):
     """What the spending account should hold when the next paycheck arrives, or None without a balance.
 
-    `bank` is what bankmatch.review() found. With it, a payment counts against the balance until the bank shows it.
-    Without it, a balance is taken to include payments through its own date.
+    `bank` is what bankmatch.review() and spending.analyze() found. With it, a payment counts against the balance until the
+    bank shows it. Without it, a balance is taken to include payments through its own date.
     """
     settings = state['settings']
     if settings['cash'] is None or not settings['cash_as_of']:
@@ -463,7 +486,9 @@ def cash_outlook(state, today, bank=None):
 
     left = lambda row: left_to_pay(row, found, bought)
     current = [row for row in rows if row['scheduled_on'] >= start.isoformat()]
-    earlier = [row for row in rows if row['scheduled_on'] < start.isoformat() and row['bill_id'] and row['remaining_min'] and left(row)]
+    # Once the minimum is met, or when it's $0, the rest was optional. A bill with no minimum entered is owed in full.
+    earlier = [row for row in rows if row['scheduled_on'] < start.isoformat() and row['bill_id'] and not row.get('expense')
+               and (row['remaining'] if row['minimum'] is None else row['remaining_min']) and left(row)]
     carried = [row for row in carried if left(row)]
     unpaid = [amount for amount in map(left, current + carried) if amount]
     recent = (today - timedelta(days=CLEARING_DAYS)).isoformat()
@@ -486,14 +511,13 @@ def cash_outlook(state, today, bank=None):
     clearing = [row['amount'] for row in waiting_for]
     income = settings['overrides'].get((date.fromisoformat(settings['anchor']) + timedelta(
         days=index * settings['cadence'])).isoformat(), {}).get('income', settings['income']) or 0
+    # Without a bank to show the paycheck, a balance from payday or later is taken to include it.
+    waiting = as_of < start.isoformat()
     if bank:
-        arrived = any(row['amount'] * 2 >= income and row['date'] >= (start - timedelta(days=3)).isoformat()
-                      for row in bank['deposits'])
-        # Without a sync since payday, the bank can't show whether the paycheck came.
-        covered = max(bank.get('synced') or today, date.fromisoformat(as_of))
-        waiting = not arrived and min(today, covered) - start <= timedelta(days=2)
-    else:
-        waiting = as_of < start.isoformat()
+        synced = bank.get('synced') or today
+        # The same goes for a balance typed since the last sync. Otherwise, the bank gets two days to show the paycheck.
+        if waiting or as_of <= synced.isoformat():
+            waiting = index not in bank['paychecks'] and min(today, synced) - start <= timedelta(days=2)
     deposit = income if waiting else 0
     stale = (today - date.fromisoformat(as_of)).days > CASH_FRESH_DAYS
     remaining = None if stale else settings['cash'] + deposit - sum(unpaid) - sum(clearing)
@@ -565,10 +589,13 @@ def projected_load(state, today):
     bills_by_id = {bill['id']: bill for bill in eligible}
     covered = covered_cycles(state['items'], bills_by_id)
 
+    balances = linked_balances(state)
+
     def pieces(bill, due_day):
         out = [0] * size
         for cycle, due in recurrence(bill, start, end, due_day):
-            if (bill['id'], cycle) not in covered:
+            row = {'bill_id': bill['id'], 'due_on': due.isoformat(), 'planned': estimate(bill), 'minimum': bill['minimum']}
+            if (bill['id'], cycle) not in covered and not nothing_due(row, balances):
                 out[period_index(settings, due) - first] += estimate(bill)
         return out
 
@@ -663,7 +690,8 @@ def paid_since_snapshot(state, today, snapshots):
         key = item['bill_id']
         paid[key] += sum(p['amount'] for p in item['payments'] if snapshots[key]['date'] < p['date'] <= today_iso)
     linked = {**state, 'items': items, 'bills': [bill for bill in state['bills'] if bill['id'] in snapshots]}
-    start = date.fromisoformat(min(point['date'] for point in snapshots.values()))
+    # A saved payment is listed by its planned date, but a draft goes out on its due date.
+    start = date.fromisoformat(min(point['date'] for point in snapshots.values())) - timedelta(days=PLANNED_DAYS)
     for row in schedule(linked, start, today):
         assumed = decorate(row, today)['assumed']
         if assumed and snapshots[row['bill_id']]['date'] < (row['due_on'] or row['planned_on']):
@@ -689,10 +717,10 @@ def regular_card_payments(state, today, annual_end, target_date):
 
     linked = {**state, 'items': items, 'bills': [b for b in state['bills'] if b['id'] in balances]}
     last = max(annual_end, date.fromisoformat(target_date)) if target_date else annual_end
-    # A generated monthly bill may be planned earlier in its due month.
-    for row in schedule(linked, today, last + timedelta(days=32)):
+    # A generated monthly bill may be planned earlier in its due month. An unpaid one still counts until its due date.
+    for row in schedule(linked, today - timedelta(days=PLANNED_DAYS), last + timedelta(days=32)):
         payment_date = scheduled_date(row)
-        if payment_date < today_iso or row['duplicate'] or row['scope'] not in OWN_DEBT:
+        if (row['due_on'] or row['planned_on']) < today_iso or row['duplicate'] or row['scope'] not in OWN_DEBT:
             continue
         remaining = decorate(row, today)['remaining']
         if payment_date < annual_end.isoformat():
@@ -975,18 +1003,23 @@ class Card:
     def open_promos(self):
         return [portion for portion in self.portions if portion['expires'] and portion['balance'] > 0]
 
-    def pay(self, amount, minimum, when):
-        """Apply a payment the way issuers must: the minimum may go to the lowest rate, any excess to the highest,
-        except that excess goes first to a deferred-interest balance in its last two months."""
+    def order(self, minimum, when):
+        """The balances in the order issuers must apply a payment: the minimum may go to the lowest rate, any excess to the
+        highest, except that excess goes first to a deferred-interest balance in its last two months."""
         if minimum:
-            order = sorted(self.portions, key=lambda portion: portion['apr'])
-        else:
-            soon = add_months(when, 2).isoformat()
-            order = sorted(self.portions, key=lambda portion: (
-                not (portion['deferred'] == 'yes' and portion['expires'] and portion['expires'] <= soon),
-                -portion['apr']))
+            return sorted(self.portions, key=lambda portion: portion['apr'])
+        soon = add_months(when, 2).isoformat()
+        return sorted(self.portions, key=lambda portion: (
+            not (portion['deferred'] == 'yes' and portion['expires'] and portion['expires'] <= soon),
+            -portion['apr']))
+
+    def next_balance(self, when):
+        """The balance that money above the minimum reaches first."""
+        return next((portion['balance'] for portion in self.order(False, when) if portion['balance'] > 0), 0)
+
+    def pay(self, amount, minimum, when):
         left = amount
-        for portion in order:
+        for portion in self.order(minimum, when):
             applied = min(left, portion['balance'])
             portion['balance'] -= applied
             left -= applied
@@ -1002,11 +1035,15 @@ def months_until(when, expires):
 
 
 def promo_reserve(card, when):
-    """The monthly payment that clears this card's promo balances by their end dates, standard balance first."""
+    """The monthly payment that clears this card's promo balances by their end dates.
+
+    Extra money reaches the standard balance and any promo at a higher rate first, so those have to be cleared as well.
+    """
     standard = sum(portion['balance'] for portion in card.portions if not portion['expires'])
     need = 0
     for portion in sorted(card.open_promos(), key=lambda portion: portion['expires']):
-        ahead = standard + sum(other['balance'] for other in card.open_promos() if other['expires'] <= portion['expires'])
+        ahead = standard + sum(other['balance'] for other in card.open_promos()
+                               if other['expires'] <= portion['expires'] or other['apr'] > portion['apr'])
         months = max(1, months_until(when, portion['expires']))
         need = max(need, -(-ahead // months))
     return need
@@ -1117,17 +1154,17 @@ def simulate(accounts, today, extra, strategy, deposits=()):
                     applied = card.pay(min(available, wanted), False, when)
                     payments[card.account['id']] += applied
                     available -= applied
-            if strategy == 'snowball':
-                order = sorted(cards, key=lambda card: (card.balance, -card.top_rate()))
-            else:
-                order = sorted(cards, key=lambda card: (-card.top_rate(), card.balance))
-            for card in order:
-                if available <= 0:
-                    break
-                if card.balance > 0:
-                    applied = card.pay(min(available, card.balance), False, when)
-                    payments[card.account['id']] += applied
-                    available -= applied
+            while available > 0 and (owing := [card for card in cards if card.balance > 0]):
+                if strategy == 'snowball':
+                    card = min(owing, key=lambda card: (card.balance, -card.top_rate()))
+                    wanted = card.balance
+                else:
+                    # A card can hold a low promo rate behind its high one, so look again after each balance.
+                    card = min(owing, key=lambda card: (-card.top_rate(), card.balance))
+                    wanted = card.next_balance(when)
+                applied = card.pay(min(available, wanted), False, when)
+                payments[card.account['id']] += applied
+                available -= applied
             income_used += min(income[month], max(0, sum(payments.values()) - floor))
         paid_total += sum(payments.values())
         if month == 1:

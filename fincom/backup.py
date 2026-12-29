@@ -107,6 +107,8 @@ def month_day(value):
 
 def history(rows):
     records(rows, {'date': required_day, 'amount': signed, 'source': text, 'notes': text})
+    for row in rows:
+        optional_day(row.get('since'))
 
 
 def check_workspace(state):
