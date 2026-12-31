@@ -8,16 +8,25 @@ const announced = new Set();        // Pop-ups already shown, until the server h
 
 const sumRow = (label, value) => `<div><dt>${h(label)}</dt><dd class="money">${value}</dd></div>`;
 
+// The first pay period up to `payday` that counts budgets instead of usual spending, because trends start fresh by then.
+// Each row's pay period begins on the payday of the row before it.
+function budgetsFrom(payday) {
+  const {date, ahead} = freshStart();
+  const rows = ahead ? view.ahead.rows : [];
+  return rows.find((row, index) => row.payday >= date && rows[index + 1]?.payday <= payday)?.payday;
+}
+
 // The sum behind a shortfall, in the order it happens.
 function shortfallSum({payday, level, amount, available, income, bills, spending}) {
   const {clearing_count: count, uncleared} = view.cash;
   const account = view.state.settings.account;
+  const mixed = level === 'usual' && budgetsFrom(payday);
   const once = !count ? 'now' : count === 1 && uncleared.length === 1 ? `once ${uncleared[0].name} clears` : `once ${plural(count, 'payment')} ${count === 1 ? 'clears' : 'clear'}`;
   return `<dl class="sum-list">
     ${sumRow(`In ${account} ${once}`, money(available))}
     ${income ? sumRow(`Pay before ${dateLabel(payday)}`, `+ ${money(income)}`) : ''}
     ${sumRow(`Bills due before ${dateLabel(payday)}`, `− ${money(bills)}`)}
-    ${spending ? sumRow(level === 'usual' ? 'Your usual spending' : 'Your budgeted spending', `− ${money(spending)}`) : ''}
+    ${spending ? sumRow(mixed ? `Your usual spending, then your budgets from ${dateLabel(mixed)}` : level === 'usual' ? 'Your usual spending' : 'Your budgeted spending', `− ${money(spending)}`) : ''}
     ${sumRow('Short by', money(amount))}</dl>`;
 }
 
@@ -61,6 +70,14 @@ function shortfallPanel() {
   if (!short) return '';
   const left = value => value < 0 ? `<strong class="warning-text">${money(-value)} short</strong>` : money(value);
   const extra = usual ? usual.amount - budget : 0;
+  const {date: fresh, ahead: changes} = freshStart();
+  const account = h(view.state.settings.account);
+  const switched = usual && budgetsFrom(rows.at(-1).payday);
+  const usualNote = !usual ? `When your bank has shown two full pay periods and at least 4 weeks of purchases from ${account}, this also shows where your usual spending leads.
+      ${fresh && !changes ? `Only purchases since ${dateLabel(fresh, true)} count, because your trends started fresh then.` : ''}` :
+    `Usual spending is the middle of your last ${usual.periods} pay periods. It leaves out bills, transfers, and card payments.
+      ${switched ? `Your trends start fresh on ${dateLabel(fresh, true)}, so from ${dateLabel(switched)} on it counts your budgets instead.` : ''}
+      <a href="#spending">See it on Spending</a>`;
   const headers = [['Payday'], ['If you keep to your budgets', 'numeric'], ...(usual ? [['At your usual spending', 'numeric']] : [])];
   return `<section class="panel shortfall-panel" aria-labelledby="ahead-title">
     ${shortfallCallout(short)}
@@ -73,8 +90,7 @@ function shortfallPanel() {
         ${sumRow('Usual spending each pay period', money(usual.amount))}
         ${sumRow('Your budgets for a pay period', `− ${money(budget)}`)}
         ${sumRow('Beyond your budgets', money(extra))}</dl>` : ''}
-      <p class="cash-note">${usual ? `Usual spending is the middle of your last ${usual.periods} pay periods. It leaves out bills, transfers, and card payments.
-        <a href="#spending">See it on Spending</a>` : `When your bank has shown at least 4 weeks of purchases from ${h(view.state.settings.account)}, this also shows where your usual spending leads.`}</p>
+      <p class="cash-note">${usualNote}</p>
     </details></section>`;
 }
 

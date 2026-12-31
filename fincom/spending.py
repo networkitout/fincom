@@ -65,6 +65,12 @@ def frequency(bill):
     return 'biweekly' if bill.get('every_two_weeks_from') else 'quarterly' if bill.get('quarterly_from') else 'monthly'
 
 
+def trends_since(settings, first, today):
+    """The first day that averages and usual spending count. A fresh start leaves out what came before it, once it arrives."""
+    fresh = settings.get('fresh_start')
+    return max(first, fresh) if fresh and fresh <= today.isoformat() else first
+
+
 def spent_by_occurrence(state, rows, today):
     """Purchases for each expense occurrence in this pay period and the last one.
 
@@ -107,7 +113,7 @@ def spent_by_occurrence(state, rows, today):
 
 def averages(state, rows, since, synced):
     """What each recurring expense really costs per occurrence, next to its budget."""
-    days = min(AVERAGE_DAYS, (synced - date.fromisoformat(since)).days + 1)
+    days = max(0, min(AVERAGE_DAYS, (synced - date.fromisoformat(since)).days + 1))
     start = (synced - timedelta(days=days - 1)).isoformat()
     result = []
     for bill in state['bills']:
@@ -380,6 +386,7 @@ def analyze(state, transactions, links, today, synced, seen, sorting, dismissed=
     cards = {f"debt:{debt['id']}" for debt in state['debts'] if debt['kind'] == 'revolving'}
     payees, bills = by_payee(state, [row for row in rows if row['target'] in {'spending', *cards}], categorizer, synced)
     names = account_names(state)
+    trends = trends_since(state['settings'], first['spending'], today) if 'spending' in first else None
     used = {target.removeprefix(CATEGORY) for target in [*sorting.values(), *exceptions.values(), *(row['to'] for row in bills)]
             if target.startswith(CATEGORY)}
     order = {'paycheck': 0, 'increase': 1, 'recurring': 2}
@@ -387,11 +394,11 @@ def analyze(state, transactions, links, today, synced, seen, sorting, dismissed=
         'occurrences': spent_by_occurrence(state, bought, today),
         'payees': payees, 'bills': bills, 'categories': sorted({*NAMES, *used}, key=str.casefold),
         'accounts': [{'id': target, 'name': names[target], 'since': since} for target, since in first.items() if target in {'spending', *cards}],
-        'expenses': averages(state, bought, first['spending'], synced) if 'spending' in first else [],
+        'expenses': averages(state, bought, trends, synced) if trends else [],
         'notices': sorted(notices, key=lambda notice: (order[notice['kind']], -(notice['amount'] or 0))),
         'paychecks': {index: amount for index, _, expected, amount, _ in arrived if amount * 2 >= expected},
         'extras': extra_deposits(state, deposits, paid, dismissed),
-        'usual': usual_spending(state, everyday(state, payees, [row for row in own if row['planned']], seen), first['spending'], synced)
-                 if 'spending' in first else None,
+        'usual': usual_spending(state, everyday(state, payees, [row for row in own if row['planned']], seen), trends, synced)
+                 if trends else None,
         'since': first.get('spending'), 'period_start': payday(state['settings'], period_index(state['settings'], today)).isoformat(),
     }

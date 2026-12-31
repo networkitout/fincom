@@ -128,10 +128,11 @@ def check_workspace(state):
             source['dates'] = expected_dates(row['dates'])
         future['sources'][index] = source
     settings = state['settings']
+    settings.setdefault('fresh_start', None)
     validate(settings, {
         'anchor': required_day, 'cadence': lambda value: integer(value, 'cadence', 1, 60, optional=False),
         'income': amount, 'other_income': amount, 'withheld': amount, 'cash': signed, 'cash_as_of': optional_day,
-        'floor': amount, 'extra': amount, 'account': name,
+        'floor': amount, 'extra': amount, 'account': name, 'fresh_start': optional_day,
     })
     overrides = settings['overrides']
     if not isinstance(overrides, dict):

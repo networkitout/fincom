@@ -1,8 +1,9 @@
 from datetime import date, timedelta
+from json import dumps, loads
 from unittest import TestCase
 
 from fincom.bankmatch import review
-from fincom.data import mutate
+from fincom.data import migrate, mutate
 from fincom.backup import check_workspace
 from fincom.planning import cash_outlook, dashboard, strategy_export
 from fincom.categories import FEES, IGNORE, automatic, is_expense, valid_target
@@ -222,6 +223,43 @@ class ExpenseTest(TestCase):
         self.assertIsNone(self.bank.analyze(self.sorting)['expenses'][0]['suggested'])
         self.bank.rows = self.bank.rows[:3]
         self.assertIsNone(self.bank.analyze(self.sorting)['expenses'][0]['average'], 'Three weeks is too little to go on.')
+
+    def test_averages_start_fresh_when_the_date_arrives(self):
+        self.bank.rows = [self.bank.row('check', (TODAY - timedelta(days=7 * week)).isoformat(), -26000 if week > 4 else -10000, 'KROGER')
+                          for week in range(12)]
+        def average(days):
+            self.bank.state['settings']['fresh_start'] = (TODAY + timedelta(days=days)).isoformat()
+            row, = self.bank.analyze(self.sorting)['expenses']
+            return row['average'], row['suggested'], row['weeks']
+        everything = average(1)
+        self.assertEqual(everything[2], 11, 'A date still ahead changes nothing yet.')
+        # Five shops of $100 in 29 days, at 14 days for each budget.
+        self.assertEqual(average(-28), (24138, 24500, 4))
+        self.assertEqual(average(-26), (None, None, 3))
+        self.assertEqual(average(0), (None, None, 0))
+        self.assertEqual(average(-400), everything, 'A date before the history changes nothing.')
+
+    def test_the_fresh_start_date_is_checked_and_kept(self):
+        state = migrate(self.bank.state)
+        self.assertIsNone(state['settings']['fresh_start'])
+        save = lambda **changes: mutate(state, 'settings', {**state['settings'], **changes}, TODAY)
+        save(fresh_start='2027-03-31')
+        without = {key: value for key, value in state['settings'].items() if key != 'fresh_start'}
+        mutate(state, 'settings', without, TODAY)
+        self.assertEqual(state['settings']['fresh_start'], '2027-03-31', 'A page that never sent the date must not clear it.')
+        with self.assertRaises(ValueError):
+            save(fresh_start='March')
+        copy = loads(dumps(state))
+        check_workspace(copy)
+        self.assertEqual(copy['settings']['fresh_start'], '2027-03-31')
+        copy['settings']['fresh_start'] = 'March'
+        with self.assertRaises(ValueError):
+            check_workspace(copy)
+        del copy['settings']['fresh_start']
+        check_workspace(copy)
+        self.assertIsNone(copy['settings']['fresh_start'])
+        save(fresh_start=None)
+        self.assertIsNone(state['settings']['fresh_start'])
 
 
 class PayeeListTest(TestCase):

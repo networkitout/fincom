@@ -133,7 +133,7 @@ When your spending account is heading below zero before one of the next four pay
 There are two answers side by side, because they aren't equally certain:
 
 - **If you keep to your budgets** counts your bills and recurring expense budgets.
-- **At your usual spending** uses what you spend instead of what you budgeted. FinCom takes the middle of your last 2 to 6 full pay periods, so one big purchase doesn't change it much. In the current pay period it subtracts what you've already spent, apart from a purchase more than twice as large as any in those pay periods. It leaves out bills, transfers, payments to cards and lenders, and payees sorted as **Not spending**. It needs a linked spending account with at least 4 weeks of transactions.
+- **At your usual spending** uses what you spend instead of what you budgeted. FinCom takes the middle of your last 2 to 6 full pay periods, so one big purchase doesn't change it much. In the current pay period it subtracts what you've already spent, apart from a purchase more than twice as large as any in those pay periods. It leaves out bills, transfers, payments to cards and lenders, and payees sorted as **Not spending**. It needs a linked spending account with at least 4 weeks of transactions, and 2 full pay periods.
 
 If your bills alone won't fit before a later payday, the warning is about that one, and it also names the one that comes sooner. **What's causing it** shows the sum, and how much you usually spend beyond your budgets. When a logged payment may have cleared under another name, FinCom asks about it before it interrupts you, because that alone can look like a shortfall. Future income and extra deposits that haven't arrived aren't counted.
 
@@ -150,6 +150,15 @@ Once a payee is sorted to a recurring expense, that expense on **Overview** fill
 Each sorted expense also shows what it really costs, averaged over up to 12 weeks. When that's more than 10% away from your budget, **Budget $…** changes the budget to the average, rounded up to the next $5.
 
 Purchases on a linked card count in the category totals. They don't fill in the expense on **Overview** or its average, because that money leaves your spending account when you pay the card.
+
+### Start spending trends fresh
+
+When your spending is about to change, such as when you move, what you spent before says little about what comes next. In **Settings**, enter a date under **Start spending trends fresh on**.
+
+- **Before that date**, averages and usual spending work as they did. The shortfall warning counts your budgets instead of your usual spending in every pay period that begins on or after it.
+- **From that date on**, averages and usual spending count only purchases made since. Averages come back after 4 weeks. Usual spending needs 2 full pay periods and at least 4 weeks, and until then the shortfall warning goes by your bills and budgets.
+
+**Spending → By category** also gets a filter for the dates since. Nothing is deleted: older purchases are still listed, and changing or clearing the date brings them back into your trends. Surprises still look at your full history, because an old subscription can keep charging you.
 
 ### Balances nobody planned for
 

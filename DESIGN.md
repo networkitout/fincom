@@ -206,6 +206,14 @@ New place is a plan beside the real one. Use the same pattern for any page where
 - A missing amount is counted in a `.budget-line`, which says which way the answer will move. It's never treated as zero without saying so. An unknown balance gives no verdict, only what's needed and a way to update it.
 - Common additions are `link small` buttons in a `.budget-line`. Each adds a row in one click and moves the cursor to its amount.
 
+### Starting trends fresh
+
+A trend is anything FinCom works out from past purchases to say what's normal: averages, suggested budgets, and usual spending. `freshStart()` gives the date the person's trends begin again.
+
+- A trend must not mix purchases from before and after that date. Until there's enough since, say so and name the date.
+- While the date is ahead, use budgets for pay periods that begin on or after it, and say so beside the numbers.
+- Facts keep the full history: lists of purchases, category totals, and surprises.
+
 ### Linking outside accounts
 
 When records from another service feed FinCom accounts, as in Bank sync, show one row per outside account: its name and latest figure on the left, the FinCom account to fill in on the right, and a line saying exactly what FinCom will record. Update that line as choices change, and save all the links with one button.

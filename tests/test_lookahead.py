@@ -127,6 +127,28 @@ class LookAheadTest(TestCase):
         self.bank.rows[0]['date'] = '2026-11-13'
         self.assertEqual(self.ahead()['usual'], {'amount': 35000, 'periods': 2})
 
+    def test_usual_spending_starts_fresh_when_the_date_arrives(self):
+        self.spend(60000, 70000, 900000, 80000, 50000)
+        def usual(day):
+            self.state['settings']['fresh_start'] = day
+            return self.ahead()['usual']
+        self.assertEqual(usual('2026-11-13'), {'amount': 65000, 'periods': 2})
+        self.assertIsNone(usual('2026-11-14'), 'A pay period that began before the date is a mix, so only one is left.')
+        self.assertIsNone(usual(TODAY.isoformat()))
+        self.assertEqual(usual('2026-09-01'), {'amount': 70000, 'periods': 5})
+
+    def test_pay_periods_after_a_fresh_start_count_their_budgets(self):
+        self.bank.expense(amount=40000)
+        self.spend(*[70000] * 5)
+        def usual(day):
+            self.state['settings']['fresh_start'] = day
+            return [row['usual'] for row in self.ahead()['rows']]
+        # $300 of usual spending is left in this pay period, so its $400 budget counts. Then each one adds $700, or its budget.
+        same = [40000, 100000, 170000, 240000]
+        for day, expected in ((None, same), ('2027-06-01', same), ('2027-01-08', [40000, 100000, 140000, 180000]),
+                              ('2027-01-09', [40000, 100000, 170000, 210000])):
+            self.assertEqual(usual(day), expected, day)
+
     def test_usual_spending_leaves_out_bills_transfers_and_card_payments(self):
         self.bank.bill('City Power', 20, 8000)
         self.bank.card('Corner Store Card', self.bank.bill('Corner Store Card', 20, 9000))

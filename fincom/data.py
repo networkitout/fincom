@@ -39,7 +39,7 @@ def empty(today):
         'settings': {
             'anchor': today.isoformat(), 'cadence': 14, 'income': None, 'other_income': None,
             'withheld': None, 'floor': None, 'cash': None, 'cash_as_of': None, 'extra': None,
-            'account': 'Spending account', 'overrides': {},
+            'account': 'Spending account', 'overrides': {}, 'fresh_start': None,
         },
         'bills': [], 'debts': [], 'cash_accounts': [], 'items': [], 'actions': [], 'import': None,
         'future_income': empty_future_income(), 'deposits': [], 'new_place': empty_new_place(),
@@ -64,6 +64,7 @@ def migrate(state):
     state.setdefault('future_income', empty_future_income())
     state.setdefault('deposits', [])
     state.setdefault('new_place', empty_new_place())
+    state['settings'].setdefault('fresh_start', None)
     return state
 
 
@@ -929,6 +930,8 @@ def save_settings(state, payload, today):
         'floor': integer(payload.get('floor'), 'cash floor'),
         'cash': cash, 'cash_as_of': cash_as_of,
         'extra': integer(payload.get('extra'), 'extra debt budget'),
+        # A page opened before this setting existed doesn't send it, and mustn't clear it.
+        'fresh_start': day(payload.get('fresh_start', settings.get('fresh_start')), 'date to start spending trends fresh'),
     })
 
 

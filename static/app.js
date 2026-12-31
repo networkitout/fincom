@@ -81,6 +81,11 @@ const icon = name => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="
 const money = (value, compact = false) => value == null ? '—' : (compact ? compactCurrency : currency).format(value / 100);
 const dateValue = value => new Date(value + 'T00:00:00Z');
 const dateLabel = (value, long = false) => value ? (long ? fullDate : shortDate).format(dateValue(value)) : '—';
+// When spending trends start fresh: the date, and whether it's still ahead.
+const freshStart = () => {
+  const date = view.state.settings.fresh_start;
+  return {date, ahead: Boolean(date) && date > view.today};
+};
 const dateShift = (value, days) => {
   const date = dateValue(value);
   date.setUTCDate(date.getUTCDate() + days);
@@ -659,8 +664,11 @@ function settingsPage() {
           ${accountBalanceFields('Spending account balance', settings.cash, settings.cash_as_of, true)}
           ${moneyField('Desired cash floor', 'floor', settings.floor)}
           ${moneyField('Extra debt budget per paycheck', 'extra', settings.extra)}
+          ${dateField('Start spending trends fresh on', 'fresh_start', settings.fresh_start)}
         </div><p class="subtext">The anchor is any regular payday. The spending-account deposit funds the dashboard.
-          The cash floor and extra debt budget are included in strategy exports.</p>`, 'Save settings')}</div>
+          The cash floor and extra debt budget are included in strategy exports.</p>
+          <p class="subtext">When your spending is about to change, such as on the day you move, start your trends fresh on that date. From then on,
+          averages and usual spending count only purchases since. Nothing is deleted, and clearing the date brings the older purchases back.</p>`, 'Save settings')}</div>
       </section>
       <div class="side-stack">
         <section class="panel">${panelHead('Other cash accounts', 'Track dated balances for savings and other accounts.',
@@ -1397,7 +1405,7 @@ const centFields = new Set(['amount', 'income', 'other_income', 'withheld', 'flo
   'gross_low', 'gross_high', 'available_low', 'available_high', 'bonus_rate', 'debt_share']);
 const intFields = new Set(['due_day', 'planned_day', 'cadence', 'count_low', 'count_high']);
 const nullFields = new Set(['due_on', 'cash_as_of', 'balance_date', 'expires', 'bill_id', 'date',
-  'every_two_weeks_from', 'quarterly_from']);
+  'every_two_weeks_from', 'quarterly_from', 'fresh_start']);
 const messages = {
   import: 'Workbook imported.',
   bill: 'Bill saved.',

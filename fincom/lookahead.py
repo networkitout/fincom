@@ -40,6 +40,9 @@ def look_ahead(state, today, cash, seen, shown=None):
         return None
     settings, usual = state['settings'], seen.get('usual')
     habit = still_to_spend(cash, usual, today)
+    # Usual spending from before a fresh start says nothing about the pay periods after it.
+    fresh = settings.get('fresh_start')
+    changes = fresh if fresh and fresh > today.isoformat() else None
     # Running totals since today. The balance is lowest just before a payday, after everything due before it.
     totals = {'income': cash['deposit'], 'bills': cash['unpaid'] - cash['budgets_left'], 'budgets': cash['budgets_left']}
     available = cash['balance'] - cash['clearing']
@@ -73,7 +76,7 @@ def look_ahead(state, today, cash, seen, shown=None):
         totals['bills'] += bills
         totals['budgets'] += budgets
         if habit is not None:
-            habit += usual['amount']
+            habit += budgets if changes and ahead['start'] >= changes else usual['amount']
         add(ahead['end'])
     asking = [row for row in cash['uncleared'] if row['match']]
     return {'rows': rows, 'shortfall': shortfall(rows, available, asking, today, shown or {}), 'budget': budget_per_period(state),

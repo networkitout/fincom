@@ -71,18 +71,27 @@ function spendingPage() {
       <div class="actions"><a class="button primary" href="#settings">Open bank sync</a></div></section>`;
   }
   if (!spending.accounts.some(account => account.id === spendAccount)) spendAccount = '';
+  if (spendRange === 'fresh' && !showsFresh()) spendRange = 'period';
   editors.payee.fields.to.options = spendingChoices('Not sorted');
   return `${head}<div class="work-page">${categoryPanel(spending)}${noticePanel(spending.notices)}${payeePanel(spending)}</div>`;
 }
 
 // Categories ----------------------------------------------------------------------------------------------------------
 
+const firstPurchases = () => view.spending.accounts.map(account => account.since).sort()[0];
+const daysSince = start => Math.round((dateValue(view.today) - dateValue(start)) / 864e5) + 1;
+// The dates since a fresh start are worth a filter only when they differ from all of them.
+const showsFresh = () => {
+  const {date, ahead} = freshStart();
+  return Boolean(date) && !ahead && date > firstPurchases();
+};
+
 function spendingRange() {
-  const {period_start: start, accounts} = view.spending;
-  const first = accounts.map(account => account.since).sort()[0];
+  const {period_start: start} = view.spending;
   if (spendRange === 'period') return {start, days: view.state.settings.cadence};
   if (spendRange === 'month') return {start: dateShift(view.today, -29), days: 30};
-  return {start: first, days: Math.round((dateValue(view.today) - dateValue(first)) / 864e5) + 1};
+  const from = spendRange === 'fresh' ? freshStart().date : firstPurchases();
+  return {start: from, days: daysSince(from)};
 }
 
 // Purchases and bill payments in the chosen dates and account, apart from money that isn't spending.
@@ -120,13 +129,14 @@ function categoryPanel({accounts}) {
       `<option value="${h(id)}"${id === spendAccount ? ' selected' : ''}>${h(name)}</option>`).join('')}</select></label>`;
   return `<section class="panel table-panel">
     ${panelHead('By category', 'Purchases and bill payments. Card payments and transfers are left out, because the purchases on each card already count.',
-      `<div class="actions">${[['period', 'This pay period'], ['month', 'Last 30 days'], ['all', 'All']]
+      `<div class="actions">${[['period', 'This pay period'], ['month', 'Last 30 days'],
+        ...(showsFresh() ? [['fresh', `Since ${dateLabel(freshStart().date)}`]] : []), ['all', 'All']]
         .map(([key, title]) => filterButton(title, 'spend-range', key, spendRange)).join('')}</div>`)}
     ${statusBar({
       title: `${money(total)} spent`, note: `${dateLabel(start)} to ${dateLabel(view.today)}`, detail: unsorted ? `${money(unsorted)} not sorted` : 'All sorted',
       value: Math.max(0, total - unsorted), max: Math.max(0, total), label: 'Spending sorted', controls: picker + columnMenu('spending'),
     })}
-    ${spendRange === 'all' && late.length ? `<p class="cash-note">History starts later for ${h(late.map(account => `${account.name} (${dateLabel(account.since)})`).join(', '))}.</p>` : ''}
+    ${['all', 'fresh'].includes(spendRange) && late.length ? `<p class="cash-note">History starts later for ${h(late.map(account => `${account.name} (${dateLabel(account.since)})`).join(', '))}.</p>` : ''}
     ${dataTable('spending', rows, categoryRow, 'Nothing spent in these dates.')}
   </section>`;
 }
@@ -237,6 +247,7 @@ function payeePanel({expenses: averages}) {
   return `<section class="panel table-panel section" id="payees">
     ${panelHead('Payees', `Choose what each payee is for, once.${spendAccount ? ` Showing ${accountName(spendAccount)}.` : ''} An expense such as groceries also adds up its purchases on Overview.`,
       `<div class="actions">${filters.map(([key, title]) => filterButton(`${title} ${groups[key].length}`, 'payee-filter', key, payeeFilter)).join('')}</div>`)}
+    ${freshLine()}
     ${averages.map(averageLine).join('')}
     ${statusBar({
       title: !payees.length ? 'No purchases yet' : groups.todo.length ? `${sorted} of ${payees.length} payees sorted` : `All ${payees.length} payees sorted`,
@@ -251,10 +262,24 @@ function payeePanel({expenses: averages}) {
   </section>`;
 }
 
+function freshLine() {
+  const {date, ahead} = freshStart();
+  if (!date) return '';
+  return `<div class="budget-line"><span>${ahead ? `Spending trends start fresh on ${dateLabel(date, true)}` : `Averages leave out purchases before ${dateLabel(date, true)}`}</span>
+    <span>${ahead ? 'Until then, averages use your purchases so far.' : 'They’re still listed below.'} <a href="#settings">Change the date</a></span></div>`;
+}
+
+// Whether the fresh start, rather than when the bank's history begins, limits what averages can use.
+function freshLimits() {
+  const {date, ahead} = freshStart();
+  const since = view.spending.accounts.find(account => account.id === 'spending')?.since;
+  return Boolean(date) && !ahead && date > since;
+}
+
 function averageLine({id, budget, frequency, average, suggested, weeks}) {
   const {name} = getBill(id);
   const every = everyNames[frequency];
-  const text = average == null ? 'Needs four weeks of history for an average' :
+  const text = average == null ? `Needs four weeks of ${freshLimits() ? `purchases since ${dateLabel(freshStart().date)}` : 'history'} for an average` :
     `About ${money(average)} ${every} over ${weeks} weeks · ${money(budget)} budgeted`;
   return `<div class="budget-line"><span>${h(name)}</span><span>${text}
     ${suggested ? button(`Budget ${money(suggested)}`, 'expense-budget', {id, style: 'link small',

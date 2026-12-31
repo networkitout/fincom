@@ -99,6 +99,7 @@ function newPlacePage() {
 function rentPanel() {
   const {income, lean, rent, totals, left, after, lean_after: leanAfter, missing, promo_rise: rise, left_out: leftOut} = view.new_place;
   const {cadence} = view.state.settings;
+  const {date: fresh, ahead} = freshStart();
   const row = (label, value, style = '') => `<tr class="${style}"><th scope="row">${h(label)}</th><td class="numeric money">${value}</td></tr>`;
   const less = value => `− ${money(value)}`;
   const paychecks = {7: 'Pay is 52 paychecks spread over 12 months. ', 14: 'Pay is 26 paychecks spread over 12 months. '}[cadence] ?? 'Pay is averaged over the year. ';
@@ -126,6 +127,7 @@ function rentPanel() {
     ].join(''), '')}
     <p class="cash-note">${paychecks}${lean && income != null ? `A month with ${plural(lean.paychecks, 'paycheck')} has ${money(income - lean.income)} less. ` : ''}Contract and bonus income aren’t counted.
       Everyday spending is what you’ve budgeted, not what you usually spend.
+      ${fresh ? `Your spending trends start${ahead ? '' : 'ed'} fresh on ${dateLabel(fresh, true)}.` : '<a href="#settings">Start your spending trends fresh</a> from the day you move, so older purchases stop counting.'}
       ${leftOut.payroll.length ? `Already taken out of your pay: ${h(leftOut.payroll.join(', '))}.` : ''}
       ${leftOut.paid_off ? `${plural(leftOut.paid_off, 'item')} with nothing owed or budgeted ${leftOut.paid_off === 1 ? 'isn’t' : 'aren’t'} listed.` : ''}</p>
   </section>`;
