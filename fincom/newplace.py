@@ -157,7 +157,7 @@ def debt_rows(state, today, left_out):
         yield {'id': f"bill:{bill['id']}" if bill else f"debt:{debt['id']}", 'record': 'debt', 'record_id': debt['id'], 'name': debt['name'],
                'group': 'debts', 'kind': debt['kind'], 'category': bill['category'] if bill else '', 'scope': scope, 'today': cost, 'note': note,
                'each': {'amount': amount, 'every': every} if every and cost == planned and cost is not None else None,
-               'planned': planned if planned != cost else None, 'later': later, 'times': times,
+               'planned': planned if planned != cost else None, 'later': later,
                'home': bool(bill) and bill['category'] in HOME_CATEGORIES or scope == 'external'}
 
 
@@ -178,41 +178,20 @@ def bill_rows(state, left_out):
         everyday = bool(bill.get('expense')) or bill['category'] == 'Flex spending' and not bill['due_day']
         yield {'id': f"bill:{bill['id']}", 'record': 'expense' if bill.get('expense') else 'bill', 'record_id': bill['id'], 'name': bill['name'],
                'group': 'everyday' if everyday else 'bills', 'kind': '', 'category': bill['category'], 'scope': bill['scope'],
-               'today': None if amount is None else monthly(amount, (times, 1)), 'note': '', 'planned': None, 'later': None, 'times': times,
+               'today': None if amount is None else monthly(amount, (times, 1)), 'note': '', 'planned': None, 'later': None,
                'each': {'amount': amount, 'every': every} if every and amount is not None else None,
                'home': bill['category'] in HOME_CATEGORIES or bill['scope'] == 'external'}
 
 
-def usual_everyday(rows, usual, cadence):
-    """What everyday spending comes to in a month at the person's usual pace.
-
-    The usual amount is the middle pay period of purchases from the spending account. It stands in for the budgets it can see,
-    moved by any amounts tried here, and it never comes out below them. It can't see an expense paid from another account, or
-    one that falls in fewer than half of the pay periods, so those are added.
-    """
-    everyday = [row for row in rows if row['group'] == 'everyday']
-    days, each = paychecks_a_year(cadence)
-    seen = [row for row in everyday if row['scope'] == 'paycheck' and (row['record'] != 'expense' or 2 * row['times'] * each >= days)]
-    added = [row for row in everyday if row not in seen and row['comes'] and row['amount']]
-    amount = monthly(usual['amount'], paychecks_a_year(cadence))
-    change = sum((row['amount'] if row['comes'] else 0) - row['today'] for row in seen if row['today'] is not None and row['amount'] is not None)
-    budgets = sum(row['amount'] or 0 for row in seen if row['comes'])
-    return {'amount': amount, 'each': usual['amount'], 'periods': usual['periods'], 'change': change, 'budgets': budgets > amount + change,
-            'added': [row['name'] for row in added], 'everyday': max(budgets, amount + change) + sum(row['amount'] for row in added)}
-
-
-def new_place_plan(state, today, usual=None, cash=None):
-    """What's left for rent each month, on budget and at the person's usual spending, and what moving takes.
-
-    `usual` is what everyday spending comes to in a pay period, from spending.analyze(). `cash` is planning.cash_outlook().
-    """
+def new_place_plan(state, today, cash=None):
+    """What's left for rent each month on budget, and what moving takes. `cash` is planning.cash_outlook()."""
     settings, place = state['settings'], state['new_place']
     left_out = {'paid_off': 0, 'payroll': []}
     rows = [*debt_rows(state, today, left_out), *bill_rows(state, left_out)]
     for row in rows:
         chosen = place['choices'].get(row['id'], {})
         # What someone else pays today stays with them unless the person says otherwise.
-        row['comes'] = chosen.get('comes', row['scope'] != 'external')
+        row['comes'] = chosen.get('comes', row.pop('scope') != 'external')
         row['own'] = 'amount' in chosen
         row['amount'] = chosen.get('amount', row['today'])
         row['check'] = row['home'] and not chosen
@@ -231,19 +210,12 @@ def new_place_plan(state, today, usual=None, cash=None):
         if cadence % 7 == 0 and cadence <= 28:
             lean = {'paychecks': 28 // cadence, 'income': settings['income'] * (28 // cadence)}
 
-    def answer(everyday):
-        costs = totals['debts'] + totals['bills'] + everyday + totals['place']
-        left = None if income is None else income - costs
-        rent = place['rent']
-        after = None if left is None or rent is None else left - rent
-        return {'everyday': everyday, 'costs': costs, 'left': left, 'after': after,
-                'lean': after - income + lean['income'] if after is not None and lean else None}
-
-    habit = usual_everyday(rows, usual, settings['cadence']) if usual else None
+    left = None if income is None else income - sum(totals.values())
+    after = None if left is None or place['rent'] is None else left - place['rent']
     rising = [row for row in coming if row['later'] and not row['own']]
     return {
         'income': income, 'lean': lean, 'rent': place['rent'], 'rows': rows, 'totals': totals,
-        'budget': answer(totals['everyday']), 'habit': answer(habit['everyday']) if habit else None, 'usual': habit,
+        'left': left, 'after': after, 'lean_after': after - income + lean['income'] if after is not None and lean else None,
         'missing': sum(record['amount'] is None for record in [*coming, *regular]), 'left_out': left_out,
         'promo_rise': {'amount': sum(row['later']['amount'] - row['amount'] for row in rising),
                        'date': min(row['later']['date'] for row in rising)} if rising else None,

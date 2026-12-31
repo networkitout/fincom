@@ -95,46 +95,37 @@ function newPlacePage() {
     `<div class="work-page">${rentPanel()}${comingPanel()}${placeCostPanel()}${movePanel()}</div>`;
 }
 
-// The answer, and the sum behind it. Budgets and habits stay in separate columns.
+// The answer, and the sum behind it. Everyday spending is what's budgeted, because the plan is to keep to it.
 function rentPanel() {
-  const {income, lean, rent, totals, budget, habit, usual, missing, promo_rise: rise, left_out: leftOut} = view.new_place;
-  const {cadence, account} = view.state.settings;
-  const each = value => `<td class="numeric money">${value}</td>`;
-  const row = (label, pick, style = '') => `<tr class="${style}"><th scope="row">${h(label)}</th>${each(pick(budget))}${habit ? each(pick(habit)) : ''}</tr>`;
+  const {income, lean, rent, totals, left, after, lean_after: leanAfter, missing, promo_rise: rise, left_out: leftOut} = view.new_place;
+  const {cadence} = view.state.settings;
+  const row = (label, value, style = '') => `<tr class="${style}"><th scope="row">${h(label)}</th><td class="numeric money">${value}</td></tr>`;
   const less = value => `− ${money(value)}`;
-  const headers = [['Each month'], ['On budget', 'numeric'], ...(habit ? [['At your usual spending', 'numeric']] : [])];
   const paychecks = {7: 'Pay is 52 paychecks spread over 12 months. ', 14: 'Pay is 26 paychecks spread over 12 months. '}[cadence] ?? 'Pay is averaged over the year. ';
-  // A plain sum: the usual amount, then what the budgets, the tried amounts, and the expenses it can't see do to it.
-  const usualNote = !usual ? '' : [`Usual spending is ${money(usual.each)} a pay period, the middle of your last ${usual.periods}, or ${money(usual.amount)} a month.`,
-    usual.change ? `What you changed below makes it ${money(Math.abs(usual.change))} ${usual.change > 0 ? 'more' : 'less'}.` : '',
-    usual.budgets ? 'The everyday budgets that come with you are more than that, so they’re used instead.' : 'It takes the place of your everyday budgets.',
-    usual.added.length ? `Added to it, because it can miss them: ${usual.added.join(', ')}.` : ''].filter(Boolean).join(' ');
   return `<section class="panel rent-sum">
     ${panelHead('Left for rent', 'What your pay leaves each month after everything below. Click the rent to try an amount.')}
     ${income == null ? callout('<p><strong>FinCom doesn’t know your paycheck</strong></p><p>Enter it in <a href="#settings">Settings</a> to see what’s left for rent.</p>', 'amber') : ''}
     <div class="mini-metrics rent-metrics">
       <div><span>Rent to try</span><strong class="money">${editCell('place', rentRow(), 'rent', rent == null ? null : money(rent))}</strong></div>
-      <div><span>Left for rent, on budget</span><strong class="money">${leftOrShort(budget.left)}</strong></div>
-      ${habit ? `<div><span>Left for rent, at your usual spending</span><strong class="money">${leftOrShort(habit.left)}</strong></div>` : ''}
+      <div><span>Left for rent</span><strong class="money">${leftOrShort(left)}</strong></div>
     </div>
     ${missing ? `<div class="budget-line"><span>${plural(missing, 'cost')} ${missing === 1 ? 'has' : 'have'} no amount yet</span><span>Less will be left once you add ${missing === 1 ? 'it' : 'them'}.</span></div>` : ''}
     ${rise ? `<div class="budget-line"><span>Card minimums could rise by about ${money(rise.amount)} a month</span><span>Promo rates start ending ${dateLabel(rise.date, true)}. This uses today’s balances.</span></div>` : ''}
-    ${gridTable(headers, [
-      row('Your pay', () => money(income)),
-      row('Debts', () => less(totals.debts)),
-      row('Bills', () => less(totals.bills)),
-      row('Everyday spending', answer => less(answer.everyday)),
-      row('New place costs', () => less(totals.place)),
-      row('Left for rent', answer => leftOrShort(answer.left), 'total-row'),
+    ${gridTable([['Each month'], ['On budget', 'numeric']], [
+      row('Your pay', money(income)),
+      row('Debts', less(totals.debts)),
+      row('Bills', less(totals.bills)),
+      row('Everyday spending', less(totals.everyday)),
+      row('New place costs', less(totals.place)),
+      row('Left for rent', leftOrShort(left), 'total-row'),
       ...(rent == null || income == null ? [] : [
-        row('Rent to try', () => less(rent)),
-        row('Left after rent', answer => leftOrShort(answer.after), 'total-row'),
-        ...(lean ? [row(`In a month with ${plural(lean.paychecks, 'paycheck')}`, answer => leftOrShort(answer.lean))] : []),
+        row('Rent to try', less(rent)),
+        row('Left after rent', leftOrShort(after), 'total-row'),
+        ...(lean ? [row(`In a month with ${plural(lean.paychecks, 'paycheck')}`, leftOrShort(leanAfter))] : []),
       ]),
     ].join(''), '')}
     <p class="cash-note">${paychecks}${lean && income != null ? `A month with ${plural(lean.paychecks, 'paycheck')} has ${money(income - lean.income)} less. ` : ''}Contract and bonus income aren’t counted.
-      ${usual ? `${h(usualNote)} <a href="#spending">See it on Spending</a>.` :
-        `When your bank has shown at least 4 weeks of purchases from ${h(account)}, this also shows your usual spending.`}
+      Everyday spending is what you’ve budgeted, not what you usually spend.
       ${leftOut.payroll.length ? `Already taken out of your pay: ${h(leftOut.payroll.join(', '))}.` : ''}
       ${leftOut.paid_off ? `${plural(leftOut.paid_off, 'item')} with nothing owed or budgeted ${leftOut.paid_off === 1 ? 'isn’t' : 'aren’t'} listed.` : ''}</p>
   </section>`;
@@ -153,7 +144,7 @@ function comingPanel() {
       `<div class="actions">${filters.map(([key, title]) => filterButton(`${title} ${groups[key].length}`, 'place-filter', key, placeFilter)).join('')}</div>`)}
     ${statusBar({
       title: !home.length ? 'No home costs to check' : checked === home.length ? `All ${home.length} home costs checked` : `${checked} of ${home.length} home costs checked`,
-      detail: `${money(totals.debts + totals.bills + totals.everyday)} a month comes with you, on budget`,
+      detail: `${money(totals.debts + totals.bills + totals.everyday)} a month comes with you`,
       value: checked, max: home.length, label: 'Home costs checked', controls: columnMenu('place'),
     })}
     ${dataTable('place', groups[placeFilter], comingRow, placeFilter === 'check' ? 'You’ve checked every home cost.' : 'Add your bills and debts first, and they’ll appear here.')}

@@ -200,7 +200,7 @@ New place is a plan beside the real one. Use the same pattern for any page where
 
 - The heading says that nothing here changes the real records, and so does the message after changing a row that stands for one.
 - The answer comes first, in `.mini-metrics`, with the value people try most beside it. That value is clicked to edit and keeps a dashed outline, because nothing around it looks editable.
-- The sum behind the answer is a `gridTable()` that adds up line by line, with the budget and the usual spending in separate columns. Totals use `.total-row`.
+- The sum behind the answer is a `gridTable()` that adds up line by line. Everyday spending is what's budgeted, and the note under the sum says so. Totals use `.total-row`.
 - Show today's amount and the tried amount in separate columns. A changed amount gets **Use today’s** below it, and clearing it does the same.
 - When FinCom guesses an answer that's likely to be wrong, the row gets **Confirm**, and the status bar counts how many are checked. Changing the row counts as checking it.
 - A missing amount is counted in a `.budget-line`, which says which way the answer will move. It's never treated as zero without saying so. An unknown balance gives no verdict, only what's needed and a way to update it.

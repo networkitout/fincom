@@ -205,8 +205,7 @@ class Handler(BaseHTTPRequestHandler):
                 response['payoff'] = payoff_plan(state, today, extra, query.get('payoff_installment') == ['1'],
                                                  income, query.get('payoff_income_repeat') == ['1'])
             if query.get('new_place') == ['1']:
-                seen, cash = compare_with_bank(self.server, state, today)
-                response['new_place'] = new_place_plan(state, today, seen['usual'], cash)
+                response['new_place'] = new_place_plan(state, today, compare_with_bank(self.server, state, today)[1])
             if query.get('future_income') == ['1']:
                 response['future_income'] = future_income_plan(state, today, response['dashboard']['debt'])
             self.send_json(200, response)

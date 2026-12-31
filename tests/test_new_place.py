@@ -30,8 +30,8 @@ def home(**settings):
     return value
 
 
-def plan(value, usual=None, cash=None, today=TODAY):
-    return new_place_plan(value, today, usual, cash)
+def plan(value, cash=None, today=TODAY):
+    return new_place_plan(value, today, cash)
 
 
 def place(state, /, **payload):
@@ -50,8 +50,7 @@ class LeftForRentTest(TestCase):
         self.assertEqual(amounts, {'bill:loan': 40000, 'bill:visa': 6000 + 3060, 'bill:house': 150000, 'bill:heloc': 30000,
                                    'bill:electric': 12000, 'bill:car': 9000, 'bill:extras': 10000, 'bill:food': 52000, 'bill:filters': 1000})
         self.assertEqual(result['totals'], {'debts': 79060, 'bills': 21000, 'everyday': 63000, 'place': 0})
-        self.assertEqual(result['budget'], {'everyday': 63000, 'costs': 163060, 'left': 270273, 'after': None, 'lean': None})
-        self.assertIsNone(result['habit'])
+        self.assertEqual((result['left'], result['after'], result['lean_after']), (433333 - 163060, None, None))
 
     def test_what_someone_else_pays_does_not_come_along_unless_you_say_so(self):
         value = home()
@@ -87,50 +86,16 @@ class LeftForRentTest(TestCase):
         mutate(value, 'new-place-cost', {'name': 'Parking', 'amount': 5000, 'when': 'monthly'}, TODAY)
         mutate(value, 'new-place-cost', {'name': 'Deposit', 'amount': 90000, 'when': 'once'}, TODAY)
         result = plan(value)
-        self.assertEqual(result['budget'], {'everyday': 63000, 'costs': 168060, 'left': 265273, 'after': 65273, 'lean': 31940})
+        self.assertEqual((result['left'], result['after'], result['lean_after']), (265273, 65273, 31940))
         self.assertEqual(result['lean'], {'paychecks': 2, 'income': 400000})
-
-    def test_usual_spending_replaces_the_budgets_and_the_reserve(self):
-        result = plan(home(), usual={'amount': 60000, 'periods': 6})
-        # The quarterly filters fall in too few pay periods for the middle one to show them.
-        self.assertEqual(result['usual'], {'amount': 130000, 'each': 60000, 'periods': 6, 'change': 0, 'budgets': False, 'added': ['Filters'], 'everyday': 131000})
-        self.assertEqual(result['habit']['costs'], 79060 + 21000 + 131000)
-        self.assertEqual(result['habit']['left'], 433333 - 231060)
-
-    def test_usual_spending_never_looks_better_than_the_budgets(self):
-        result = plan(home(), usual={'amount': 10000, 'periods': 6})
-        self.assertTrue(result['usual']['budgets'])
-        self.assertEqual(result['habit'], result['budget'])
-
-    def test_usual_spending_adds_what_it_cannot_see(self):
-        def everyday(cadence=14, **extra):
-            value = workspace(bill('food', None, 20000, minimum=None, expense=True, every_two_weeks_from='2026-12-11'),
-                              bill('more', None, 30000, minimum=None, expense=True, **extra), cadence=cadence)
-            return plan(value, usual={'amount': 100000, 'periods': 6})['usual']
-        self.assertEqual((everyday()['added'], everyday()['everyday']), (['More'], 216667 + 30000))
-        self.assertEqual(everyday(cadence=28)['added'], [])
-        # Half of the weekly pay periods is enough for the middle one to show it.
-        self.assertEqual(everyday(cadence=7)['added'], ['More'])
-        self.assertEqual(everyday(cadence=7, every_two_weeks_from='2026-12-11')['added'], [])
-        self.assertEqual(everyday(every_two_weeks_from='2026-12-11')['added'], [])
-        self.assertEqual(everyday(every_two_weeks_from='2026-12-11', scope='other')['everyday'], 216667 + 65000)
-        self.assertEqual(everyday(scope='external')['added'], [])
 
     def test_flex_spending_with_a_due_date_is_a_bill(self):
         value = workspace(bill('lessons', 15, 30000, category='Flex spending'), bill('reserve', None, 10000, planned_day=20, category='Flex spending'))
         self.assertEqual((plan(value)['totals']['bills'], plan(value)['totals']['everyday']), (30000, 10000))
 
-    def test_amounts_tried_for_everyday_spending_move_both_answers(self):
-        value, usual = home(), {'amount': 60000, 'periods': 6}
-        place(value, field='amount', id='bill:food', value=62000)
-        result = plan(value, usual)
-        self.assertEqual((result['usual']['change'], result['habit']['everyday'], result['budget']['everyday']), (10000, 141000, 73000))
-        place(value, field='comes', id='bill:food', value=False)
-        self.assertEqual(plan(value, usual)['habit']['everyday'], 131000 - 52000)
-
     def test_short_is_negative(self):
         value = home(income=50000)
-        self.assertEqual(plan(value)['budget']['left'], 108333 - 163060)
+        self.assertEqual(plan(value)['left'], 108333 - 163060)
 
     def test_other_payday_schedules(self):
         for cadence, income, lean in ((7, 866667, {'paychecks': 4, 'income': 800000}), (28, 216667, {'paychecks': 1, 'income': 200000}),
@@ -140,7 +105,7 @@ class LeftForRentTest(TestCase):
 
     def test_without_a_paycheck_there_is_no_answer(self):
         result = plan(home(income=None))
-        self.assertEqual((result['income'], result['budget']['left'], result['budget']['after'], result['lean']), (None, None, None, None))
+        self.assertEqual((result['income'], result['left'], result['after'], result['lean']), (None, None, None, None))
 
     def test_paid_off_debts_and_unused_cards_are_left_out(self):
         value = home()
@@ -322,10 +287,10 @@ class SavingTest(TestCase):
     def test_a_new_debt_takes_its_bills_choice(self):
         value = home()
         place(value, field='comes', id='bill:car', value=False)
-        before = plan(value)['budget']['left']
+        before = plan(value)['left']
         mutate(value, 'debt', {'name': 'Car loan', 'kind': 'installment', 'bill_id': 'car', 'active': True, 'minimum': 9000, 'regular': 9000, 'cadence': 'Monthly',
                                'apr': None, 'apr_verified': False, 'balance': 500000, 'balance_date': '2026-12-27'}, TODAY)
-        self.assertEqual(plan(value)['budget']['left'], before)
+        self.assertEqual(plan(value)['left'], before)
 
     def test_trying_amounts_leaves_room_in_the_version_history(self):
         with TemporaryDirectory() as folder:
