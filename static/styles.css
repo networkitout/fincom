@@ -309,7 +309,7 @@ dialog::backdrop { background: #141b3b70; }
   .sidebar { width: auto; inset: auto 0 0; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); }
   .sidebar .brand { display: none; }
   .sidebar nav { margin: 0; display: flex; width: 100%; justify-content: space-evenly; gap: 0; }
-  .nav-link { flex-direction: column; gap: 3px; width: auto; flex: 1; padding: 6px 3px; font-size: 9px; }
+  .nav-link { flex-direction: column; gap: 3px; width: auto; flex: 1 1 min-content; padding: 6px 1px; font-size: 9px; }
   .nav-link span { display: block; }
   .nav-link svg { width: 17px; height: 17px; }
   .workspace { margin-left: 0; }
@@ -773,6 +773,21 @@ dialog .callout { margin-bottom: 0; }
 @media (max-width: 640px) {
   .bank-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
 }
+
+/* New place: the sum behind what's left for rent, and money left out of the move */
+.rent-metrics { padding-top: var(--space-2); }
+.rent-metrics .cell-edit { max-width: none; font-size: inherit; font-weight: inherit; }
+.rent-metrics .cell-edit:not(.missing) { border-color: var(--border); }
+.rent-metrics .cell-form { max-width: 150px; }
+.rent-sum th[scope="row"] { padding-block: 10px; border-top: 0; background: none; color: var(--ink); font-size: var(--text-md); font-weight: 500; white-space: normal; }
+.rent-sum .total-row :is(th[scope="row"], td) { border-top: 2px solid var(--border); font-weight: 700; }
+.rent-sum tr:last-child th[scope="row"] { border-bottom: 0; }
+.rent-sum .cash-note { padding-top: var(--space-3); }
+.data-table .numeric .meta { white-space: normal; }
+.work-page > .panel > .callout { margin: 0 var(--space-5) var(--space-4); }
+.move-in .callout { margin-block: var(--space-3); }
+.uncounted { display: grid; gap: var(--space-1); color: var(--muted); font-size: var(--text-md); }
+.uncounted .button, .sum-list .button { min-height: 22px; }
 
 /* The shortfall warning: a banner and the next few paydays on Overview, and the pop-up */
 .callout.red, [data-theme="dark"] .callout.red { border-color: var(--red); background: var(--red-light); color: var(--red); }

@@ -6,6 +6,7 @@ const views = [
   ['debt', 'Debt tracker', 'card'],
   ['payoff', 'Payoff plan', 'target'],
   ['future-income', 'Future income', 'income'],
+  ['new-place', 'New place', 'home'],
   ['spending', 'Spending', 'tag'],
   ['insights', 'Insights', 'chart'],
   ['settings', 'Settings', 'settings'],
@@ -770,7 +771,7 @@ function draw() {
   const working = workPages.includes(page);
   const restoreFocus = working ? keepFocus() : null;
   const renderPage = {overview, bills: billsPage, debt: debtPage, 'future-income': futureIncomePage,
-    spending: spendingPage, insights: insightsPage, settings: settingsPage, payoff: payoffPage}[page];
+    'new-place': newPlacePage, spending: spendingPage, insights: insightsPage, settings: settingsPage, payoff: payoffPage}[page];
   main.innerHTML = renderPage();
   if (page === 'payoff') drawPayoffChart();
   if (working) finishDraw(restoreFocus);
@@ -803,6 +804,7 @@ async function load() {
   if (page === 'overview') query.set('cash', '1');
   if (page === 'spending') query.set('spending', '1');
   if (page === 'insights') query.set('insights', '1');
+  if (page === 'new-place') query.set('new_place', '1');
   if (page === 'future-income') query.set('future_income', '1');
   try {
     const data = await readJson(await fetch('/api/view?' + query));
@@ -1365,7 +1367,7 @@ function queueQuickItem(control) {
 }
 
 function queueRowAction(control, action, payload, successMessage, onSuccess) {
-  const {id} = payload;
+  const id = payload.id ?? payload.name;      // A new record has no id yet.
   if (quickPending.has(id)) return;
   quickPending.add(id);
   control.disabled = true;
@@ -1433,6 +1435,9 @@ const messages = {
   balance: 'Balance saved.',
   'bank-sync': 'Bank balances synced.',
   'restore-plan': 'Payment plan restored.',
+  'new-place': 'New place plan updated.',
+  'new-place-cost': 'New place cost saved.',
+  'remove-new-place-cost': 'New place cost removed.',
 };
 
 async function submit(event) {

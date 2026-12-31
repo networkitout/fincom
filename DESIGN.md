@@ -1,6 +1,6 @@
 # FinCom design system
 
-Read this before changing anything people see. Overview, the Bill directory, the Debt tracker, and Spending follow it today. New pages and changes to older ones should too.
+Read this before changing anything people see. Overview, the Bill directory, the Debt tracker, Spending, and New place follow it today. New pages and changes to older ones should too.
 
 The code is the source of truth for how things work, and this file is the source of truth for how they should look and behave:
 
@@ -8,7 +8,7 @@ The code is the source of truth for how things work, and this file is the source
 | --- | --- |
 | Colors, sizes, and component styles | `static/styles.css` |
 | Working tables: columns, amount boxes, editing, stamps, keyboard | `static/tables.js` |
-| Pages built on them | `static/billpay.js`, `static/directory.js`, `static/debts.js`, `static/spending.js` |
+| Pages built on them | `static/billpay.js`, `static/directory.js`, `static/debts.js`, `static/spending.js`, `static/newplace.js` |
 | Shortfall warning | `static/lookahead.js` |
 | Headings, panels, buttons, badges, dialogs, messages | `static/app.js` |
 | Signing in | `static/signin.js` |
@@ -193,6 +193,18 @@ Something FinCom noticed that no row on the page stands for goes in the **Surpri
 - **What’s causing it:** a `.sum-list` that adds up to the shortfall, then what usual spending comes to beyond the budgets. Any `.sum-list` must add up line by line.
 - **Pop-up:** `announceShortfall()` opens once for each new shortfall. It opens again for the same payday only if the shortfall becomes more certain, or grows by both $100 and a quarter at the same level. It must never open while someone is typing or saving, while an Undo is on screen, or while another dialog is open. It ends with one thing to do, such as how much is safe to spend. The server remembers what was shown, because amounts don't go in the browser's storage.
 - **Questions first:** when logged payments may have cleared under another name, there's no pop-up until they're answered. If those payments could explain the whole shortfall, the banner is amber and asks about them.
+
+### Trying things out
+
+New place is a plan beside the real one. Use the same pattern for any page where people try amounts that must not change their records.
+
+- The heading says that nothing here changes the real records, and so does the message after changing a row that stands for one.
+- The answer comes first, in `.mini-metrics`, with the value people try most beside it. That value is clicked to edit and keeps a dashed outline, because nothing around it looks editable.
+- The sum behind the answer is a `gridTable()` that adds up line by line, with the budget and the usual spending in separate columns. Totals use `.total-row`.
+- Show today's amount and the tried amount in separate columns. A changed amount gets **Use today’s** below it, and clearing it does the same.
+- When FinCom guesses an answer that's likely to be wrong, the row gets **Confirm**, and the status bar counts how many are checked. Changing the row counts as checking it.
+- A missing amount is counted in a `.budget-line`, which says which way the answer will move. It's never treated as zero without saying so. An unknown balance gives no verdict, only what's needed and a way to update it.
+- Common additions are `link small` buttons in a `.budget-line`. Each adds a row in one click and moves the cursor to its amount.
 
 ### Linking outside accounts
 

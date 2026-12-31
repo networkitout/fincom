@@ -19,6 +19,7 @@ from .backup import MAX_BACKUP, make_backup, read_backup
 from .categories import is_expense, valid_target
 from .data import Conflict, Store, mutate, subject
 from .lookahead import look_ahead
+from .newplace import new_place_plan
 from .planning import cash_outlook, dashboard, future_income_plan, payoff_plan, projected_load, review_backlog, strategy_export
 from .spending import analyze, payee
 from .workbook import MAX_UPLOAD, read_workbook
@@ -31,7 +32,8 @@ FILES = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascrip
          '/signin.js': ('signin.js', 'text/javascript'), '/banksync.js': ('banksync.js', 'text/javascript'),
          '/spending.js': ('spending.js', 'text/javascript'),
          '/lookahead.js': ('lookahead.js', 'text/javascript'),
-         '/directory.js': ('directory.js', 'text/javascript'), '/debts.js': ('debts.js', 'text/javascript'),
+         '/directory.js': ('directory.js', 'text/javascript'), '/newplace.js': ('newplace.js', 'text/javascript'),
+         '/debts.js': ('debts.js', 'text/javascript'),
          '/styles.css': ('styles.css', 'text/css'), '/favicon.svg': ('favicon.svg', 'image/svg+xml'),
          '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json'),
          '/apple-touch-icon.png': ('apple-touch-icon.png', 'image/png'),
@@ -202,6 +204,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError
                 response['payoff'] = payoff_plan(state, today, extra, query.get('payoff_installment') == ['1'],
                                                  income, query.get('payoff_income_repeat') == ['1'])
+            if query.get('new_place') == ['1']:
+                seen, cash = compare_with_bank(self.server, state, today)
+                response['new_place'] = new_place_plan(state, today, seen['usual'], cash)
             if query.get('future_income') == ['1']:
                 response['future_income'] = future_income_plan(state, today, response['dashboard']['debt'])
             self.send_json(200, response)

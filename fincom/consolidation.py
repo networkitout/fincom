@@ -2,7 +2,7 @@
 from copy import deepcopy
 from datetime import date
 
-from .data import day, find, integer, name, save_balance, save_bill, save_debt, string, uid
+from .data import day, find, integer, move_choice, name, save_balance, save_bill, save_debt, string, uid
 from .planning import decorate, estimate, latest_balance, payday, period, period_index, schedule, scheduled_date
 
 
@@ -76,6 +76,7 @@ def source_loan(state, payload, posted, today):
     bill = state['bills'][-1]
     bill['starts_on'] = due
     if loan:
+        move_choice(state, loan['id'], loan['bill_id'], bill['id'], 'debt')
         loan.update(bill_id=bill['id'], minimum=None, regular=payment, scope='paycheck', cadence='Monthly')
     else:
         save_debt(state, {'name': label, 'kind': 'installment', 'bill_id': bill['id'], 'active': True,

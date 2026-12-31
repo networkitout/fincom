@@ -5,7 +5,8 @@ from contextlib import closing
 
 from .consolidation import check_transfers
 from .data import (BACKUP_FORMAT, KINDS, SCOPES, backup_document, balance_goal, boolean, choice, day,
-                   empty_future_income, expected_dates, income_source, integer, name, save_payday, string)
+                   empty_future_income, empty_new_place, expected_dates, income_source, integer, name, save_payday, string)
+from .newplace import check_new_place
 
 FORMAT = BACKUP_FORMAT
 MAX_BACKUP = 32 * 1024 * 1024
@@ -178,6 +179,7 @@ def check_workspace(state):
     state.setdefault('deposits', [])
     records(state['deposits'], {'id': name, 'date': required_day, 'bank': name,
                                 'amount': lambda value: integer(value, 'deposit', minimum=1, optional=False)})
+    check_new_place(state.setdefault('new_place', empty_new_place()))
     state.setdefault('cash_accounts', [])
     records(state['cash_accounts'], {'id': name, 'name': name, 'active': flag, 'history': history})
     records(state['items'], {

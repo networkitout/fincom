@@ -30,6 +30,10 @@ def empty_future_income():
     return {'salary': None, 'sources': []}
 
 
+def empty_new_place():
+    return {'rent': None, 'costs': [], 'choices': {}}
+
+
 def empty(today):
     return {
         'settings': {
@@ -38,12 +42,13 @@ def empty(today):
             'account': 'Spending account', 'overrides': {},
         },
         'bills': [], 'debts': [], 'cash_accounts': [], 'items': [], 'actions': [], 'import': None,
-        'future_income': empty_future_income(), 'deposits': [],
+        'future_income': empty_future_income(), 'deposits': [], 'new_place': empty_new_place(),
     }
 
 
 BACKUP_FORMAT = 'fincom-backup-v1'
 HISTORY_LIMIT = 50
+TRIES_LIMIT = 10     # how many of those can be changes to the New place plan
 DAILY_BACKUP_LIMIT = 30
 DAILY_PREFIX = 'fincom-auto-'
 PAYOFF_DAYS = 62        # far enough past a payoff to reach the next monthly due date
@@ -58,6 +63,7 @@ def migrate(state):
     state.setdefault('cash_accounts', [])
     state.setdefault('future_income', empty_future_income())
     state.setdefault('deposits', [])
+    state.setdefault('new_place', empty_new_place())
     return state
 
 
@@ -141,7 +147,12 @@ class Store:
             elif revision > 0:
                 connection.execute('INSERT OR REPLACE INTO history VALUES (?, ?, ?, ?, ?)',
                                    (revision, now.isoformat(timespec='seconds'), action, subject[:120], prior[0]))
-                connection.execute('DELETE FROM history WHERE revision <= ?', (revision - HISTORY_LIMIT,))
+                # Trying amounts on New place saves often, so it can't push changes to real bills out of the history.
+                # Reverting one can take back other changes too, so reverts aren't counted.
+                tries = "FROM history WHERE action IN ('new-place', 'new-place-cost', 'remove-new-place-cost')"
+                connection.execute(f'DELETE {tries} AND revision NOT IN (SELECT revision {tries} ORDER BY revision DESC LIMIT ?)', (TRIES_LIMIT,))
+                connection.execute('DELETE FROM history WHERE revision NOT IN (SELECT revision FROM history ORDER BY revision DESC LIMIT ?)',
+                                   (HISTORY_LIMIT,))
             connection.execute('UPDATE fincom SET revision = revision + 1, data = ? WHERE id = 1 AND revision = ?',
                                (dumps(content, ensure_ascii=False, separators=(',', ':')), revision))
         if revision > 0:
@@ -426,6 +437,30 @@ def frequency(bill):
     return 'biweekly' if bill.get('every_two_weeks_from') else 'quarterly' if bill.get('quarterly_from') else 'monthly'
 
 
+def move_choice(state, debt_id, old, new, only=None):
+    """Keep a New place choice with its payment when a debt is linked to a bill, or no longer is.
+
+    Before they're linked, a debt and its bill can both be listed. `only` says which one was, if it was just one of them.
+    """
+    choices = state['new_place']['choices']
+    debt = dict(choices.get(f'bill:{old}' if old else f'debt:{debt_id}', {}))
+    if not new:
+        if debt:
+            choices[f'debt:{debt_id}'] = debt
+        return
+    choices.pop(f'debt:{debt_id}', None)
+    bill = choices.get(f'bill:{new}', {})
+    kept = {'debt': debt, 'bill': bill}.get(only)
+    if kept is None:
+        # One of the two may be left behind only because it was listed twice, so the payment comes along if either did.
+        usually = find(state['bills'], new)['scope'] != 'external'
+        comes = [chosen for chosen in (debt, bill) if chosen.get('comes', usually)] or [debt, bill]
+        kept = next(filter(None, comes), {})
+    choices[f'bill:{new}'] = kept
+    if not kept:
+        del choices[f'bill:{new}']
+
+
 def delete_recurring(state, identifier, today):
     bill = find(state['bills'], identifier)
     cutoff = today.isoformat()
@@ -444,8 +479,11 @@ def delete_recurring(state, identifier, today):
     state['items'] = kept
     for debt in state['debts']:
         if debt['bill_id'] == identifier:
-            debt.update(bill_id=None, minimum=bill['minimum'], regular=bill['typical'])
+            cadence = 'Every 2 weeks' if bill.get('every_two_weeks_from') else 'Every quarter' if bill.get('quarterly_from') else 'Monthly'
+            debt.update(bill_id=None, minimum=bill['minimum'], regular=bill['typical'], cadence=cadence)
+            move_choice(state, debt['id'], identifier, None)
     state['bills'].remove(bill)
+    state['new_place']['choices'].pop(f'bill:{identifier}', None)
 
 
 def balance_history(history, payload, today):
@@ -518,6 +556,8 @@ def save_debt(state, payload, today, settle=False):
         'notes': string(payload.get('notes'), 'notes'), 'history': history, 'promos': old.get('promos', []),
     }
     replace(state['debts'], values)
+    if old.get('bill_id') != values['bill_id']:
+        move_choice(state, values['id'], old.get('bill_id'), values['bill_id'], None if old.get('active') else 'bill')
 
 
 def save_promotion(state, payload):
@@ -922,9 +962,10 @@ def subject(state, payload):
     identifier = payload.get('debt_id') or payload.get('id')
     if not isinstance(identifier, str):
         return ''
-    bill_part = identifier.split('@', 1)[0]
+    # New place names its rows "bill:id" and "debt:id".
+    bill_part = identifier.split('@', 1)[0].rpartition(':')[2]
     groups = (state['bills'], state['debts'], state['items'], state['actions'], state['cash_accounts'],
-              state['future_income']['sources'])
+              state['future_income']['sources'], state['new_place']['costs'])
     for records in groups:
         for record in records:
             if record['id'] in {identifier, bill_part}:
@@ -1004,6 +1045,14 @@ def mutate(state, action, payload, today):
             record = find(state['actions'], payload.get('id'))
             record['status'] = choice(payload.get('status'), ('Open', 'Needs verification', 'Done'), 'review status')
             record['updated'] = today.isoformat()
+        case 'new-place' | 'new-place-cost' | 'remove-new-place-cost':
+            from .newplace import edit_new_place, remove_cost, save_cost
+            if action == 'new-place':
+                edit_new_place(state, payload)
+            elif action == 'new-place-cost':
+                save_cost(state, payload)
+            else:
+                remove_cost(state, payload.get('id'))
         case 'settings': save_settings(state, payload, today)
         case 'payday': save_payday(state, payload)
         case _: raise ValueError('That action is unavailable.')

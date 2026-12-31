@@ -6,7 +6,7 @@
 const tables = {};        // Column tables by name. See addTable().
 const editors = {};       // Click-to-edit fields by record kind: {fields, find(id), value(row, field), save(row, field, entry, control)}.
 const amountForms = {};   // Amount boxes by kind: {save(form, input, control), skips(id)}.
-const workPages = ['overview', 'bills', 'debt', 'spending'];
+const workPages = ['overview', 'bills', 'debt', 'spending', 'new-place'];
 
 const drafts = new Map();     // Amounts typed but not saved, by "kind:id".
 const reopened = new Set();   // Finished rows showing their amount box again, by "kind:id".
@@ -469,7 +469,7 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     const inputs = amountInputs();
     inputs[inputs.indexOf(target) + (event.key === 'ArrowDown' ? 1 : -1)]?.focus();
-  } else if (target.matches('.cell-edit') && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+  } else if (target.matches('td .cell-edit') && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
     // Move to the same column in the next row that can be edited.
     event.preventDefault();
     const index = target.closest('td').cellIndex;
